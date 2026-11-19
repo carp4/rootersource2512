@@ -1,3 +1,28 @@
+# mwan3 member defaults -- the 25.12 reference config.
+#
+# flush_conntrack policy -- one rule for every member below, v4 and v6 alike:
+# 'ifup' and 'ifdown' only, never the tracker's connected/disconnected.
+#
+# mwan3_flush_conntrack() writes 'f' to /proc/net/nf_conntrack, which is a
+# GLOBAL kernel flush, not a per-member one: the interface argument only
+# selects whose list gets tested, but on a match the whole conntrack table is
+# wiped for the entire router. One member's mistaken event therefore costs
+# every OTHER member its live sessions too.
+#
+# The events split by source of truth:
+#   ifup / ifdown   -> the kernel really changed the link. Trustworthy.
+#   connected /
+#   disconnected    -> mwan3track's ping opinion. Fallible, and on this
+#                      hardware routinely wrong: the carrier rotates the
+#                      delegated /64 on renew, so the tracker can fail ALL
+#                      targets mid-rotation while the link is perfectly fine.
+#
+# Hence flush only on kernel-truth events. Not flushing on a real transition
+# leaves stale NAT that ages out within minutes; flushing on a false one drops
+# every live session on the box.
+#
+# The rules below select 'failover' on purpose -- that is ROOter's default.
+# Do not switch them to 'balanced' here.
 
 config globals 'globals'
 	option mmx_mask '0x3F00'

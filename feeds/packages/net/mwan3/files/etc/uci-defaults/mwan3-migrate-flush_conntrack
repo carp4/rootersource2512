@@ -5,7 +5,7 @@
 # Normalise mwan3's flush_conntrack to the project-wide rule: 'ifup' and
 # 'ifdown' only, never the tracker's connected/disconnected. See the header
 # of /etc/config/mwan3 for the full rationale; the short version is that
-# mwan3_flush_conntrack() runs `echo f > nf_conntrack_flush`, a GLOBAL kernel
+# mwan3_flush_conntrack() runs `echo f > /proc/net/nf_conntrack`, a GLOBAL kernel
 # flush, so one member's mistaken connected/disconnected costs every member
 # its live sessions, while failing to flush on a real transition only leaves
 # stale NAT that ages out on its own.
