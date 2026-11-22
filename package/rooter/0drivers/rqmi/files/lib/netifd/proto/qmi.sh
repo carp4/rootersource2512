@@ -13,13 +13,6 @@ log() {
 	modlog "QMI Connect $CURRMODEM" "$@"
 }
 
-handle_ip() {
-    local value="$1"
-	if [ "$value" = "ipv6.google.com" ]; then
-		ipv6=1
-	fi
-}
-
 proto_qmi_init_config() {
 	available=1
 	no_device=1
@@ -594,18 +587,13 @@ proto_qmi_setup() {
 			uci set mwan3.wan$INTER.enabled=1
 			log "Check IPv6 Only"
 			if [ "$ipv6only" = "1" ]; then
-				uci set mwan3.wan$INTER.family='ipv6'
-				ipv6=0
-				config_load mwan3
-				config_list_foreach wan$INTER track_ip handle_ip
-				if [ "$ipv6" = 0 ]; then
-					uci add_list mwan3.wan$INTER.track_ip='ipv6.google.com'
-				fi
-				uci set mwan3.CLAT$INTER.enabled=0
-				log "IPv6"
+				uci set mwan3.CLAT$INTER.enabled=${clat_created:-0}
+				[ "${clat_created:-0}" = "1" ] && uci set mwan3.wan$INTER.enabled=0
+				log "IPv6 Only Applied"
 			else
-				uci set mwan3.wan$INTER.family='ipv4'
 				uci set mwan3.CLAT$INTER.enabled=0
+				uci set mwan3.wan$INTER.enabled=1
+				uci set mwan3.wan${INTER}_6.enabled=1
 			fi
 			uci commit mwan3
 			/usr/sbin/mwan3 restart
