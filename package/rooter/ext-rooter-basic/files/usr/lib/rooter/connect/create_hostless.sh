@@ -697,13 +697,7 @@ if [ "$PRESERVE" = "1" ] && [ -n "$ifname" ]; then
 			$ROOTER/connect/quic_bypass.sh $CURRMODEM
 		fi
 		ifup wan$INTER
-		wcnt=0
-		while ifstatus wan$INTER | grep -q '"up": false\|"pending": true'; do
-			wcnt=$((wcnt+1))
-			if [ "$wcnt" -ge 60 ]; then
-				log "wan$INTER not up after 60s - continuing"
-				break
-			fi
+		while `ifstatus wan$INTER | grep -q '"up": false\|"pending": true'`; do
 			sleep 1
 		done
 		# IPv6 helper for the preserved connection, mirroring the normal-path
@@ -1277,13 +1271,7 @@ fi
 rm -f /tmp/usbwait
 
 ifup wan$INTER
-wcnt=0
-while ifstatus wan$INTER | grep -q '"up": false\|"pending": true'; do
-	wcnt=$((wcnt+1))
-	if [ "$wcnt" -ge 60 ]; then
-		log "wan$INTER not up after 60s - continuing"
-		break
-	fi
+while `ifstatus wan$INTER | grep -q '"up": false\|"pending": true'`; do
 	sleep 1
 done
 wan_ip=$(expr "`ifstatus wan$INTER | grep '"nexthop":'`" : '.*"nexthop": "\(.*\)"')

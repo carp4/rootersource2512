@@ -172,13 +172,7 @@ $ROOTER/connect/handlettl.sh $CURRMODEM "$hostless" &
 rm -f /tmp/usbwait
 
 ifup wan$INTER
-wcnt=0
-while ifstatus wan$INTER | grep -q '"up": false\|"pending": true'; do
-	wcnt=$((wcnt+1))
-	if [ "$wcnt" -ge 60 ]; then
-		log "wan$INTER not up after 60s - continuing"
-		break
-	fi
+while `ifstatus wan$INTER | grep -q '"up": false\|"pending": true'`; do
 	sleep 1
 done
 wan_ip=$(expr "`ifstatus wan$INTER | grep '"nexthop":'`" : '.*"nexthop": "\(.*\)"')
