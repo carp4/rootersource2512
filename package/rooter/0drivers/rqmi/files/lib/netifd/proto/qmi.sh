@@ -386,7 +386,12 @@ proto_qmi_setup() {
 		proto_close_data
 		proto_send_update "$interface"
 
-		zone="$(fw3 -q network "$interface" 2>/dev/null)"
+		if [ -x /sbin/fw4 ]; then
+			zone="$(fw4 -q network "$interface" 2>/dev/null)"
+		else
+			zone="$(fw3 -q network "$interface" 2>/dev/null)"
+		fi
+		[ -z "$zone" ] && zone="wan"
 		dhcp=0
 		dhcpv6=0
 		INTER=$(uci get modem.modem$CURRMODEM.inter)
@@ -501,7 +506,12 @@ proto_qmi_setup() {
 		if [ $v4s -eq 0 -a $v6s -eq 1 ]; then
 			INTER=$(uci get modem.modem$CURRMODEM.inter)
 			if [ "$v6cap" -gt 0 ]; then
-				zone="$(fw3 -q network "$interface" 2>/dev/null)"
+				if [ -x /sbin/fw4 ]; then
+					zone="$(fw4 -q network "$interface" 2>/dev/null)"
+				else
+					zone="$(fw3 -q network "$interface" 2>/dev/null)"
+				fi
+				[ -z "$zone" ] && zone="wan"
 			fi
 			if [ "$v6cap" = 2 ]; then
 				log "Adding IPv6 dynamic interface"
@@ -532,6 +542,7 @@ proto_qmi_setup() {
 				proto_add_dynamic_defaults
 				json_close_object
 				ubus call network add_dynamic "$(json_dump)"
+				clat_created=1
 			fi
 		fi
 		if [ -e $ROOTER/modem-led.sh ]; then

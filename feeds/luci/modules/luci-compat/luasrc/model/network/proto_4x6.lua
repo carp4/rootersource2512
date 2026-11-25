@@ -22,6 +22,9 @@ for _, p in ipairs({"dslite", "map", "464xlat"}) do
 	end
 
 	function proto.ifname(self)
+		if p == "464xlat" then
+			return "464-" .. self.sid
+		end
 		return p .. "-" .. self.sid
 	end
 

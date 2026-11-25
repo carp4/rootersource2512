@@ -1235,8 +1235,9 @@ end
 
 function protocol.get_interface(self)
 	if self:is_virtual() then
-		_tunnel[self:proto() .. "-" .. self.sid] = true
-		return interface(self:proto() .. "-" .. self.sid, self)
+		local ifn = self:ifname() or (self:proto() .. "-" .. self.sid)
+		_tunnel[ifn] = true
+		return interface(ifn, self)
 	elseif self:is_bridge() then
 		_bridge["br-" .. self.sid] = true
 		return interface("br-" .. self.sid, self)
@@ -1299,7 +1300,7 @@ function protocol.contains_interface(self, ifname)
 	ifname = _M:ifnameof(ifname)
 	if not ifname then
 		return false
-	elseif self:is_virtual() and self:proto() .. "-" .. self.sid == ifname then
+	elseif self:is_virtual() and (self:ifname() or (self:proto() .. "-" .. self.sid)) == ifname then
 		return true
 	elseif self:is_bridge() and "br-" .. self.sid == ifname then
 		return true

@@ -52,6 +52,7 @@ rebind() {
 			CFUNDONE=true
 			log "Hard modem reset done on /dev/ttyUSB$CPORT to reload drivers"
 			ifdown wan$CURRMODEM
+			$ROOTER/connect/retire_clat.sh "$CURRMODEM"
 			uci delete network.wan$CURRMODEM
 			uci set network.wan$CURRMODEM=interface
 			uci set network.wan$CURRMODEM.proto=dhcp
@@ -60,6 +61,7 @@ rebind() {
 			uci commit network
 			/etc/init.d/network reload
 			ifdown wan$CURRMODEM
+			$ROOTER/connect/retire_clat.sh "$CURRMODEM"
 			echo "1" > /tmp/modgone
 			log "Setting Modem Removal flag (1)"
 		fi
@@ -71,6 +73,7 @@ rebind() {
 		sleep 35
 		echo $PORT > /sys/bus/usb/drivers/usb/bind
 		ifdown wan$CURRMODEM
+		$ROOTER/connect/retire_clat.sh "$CURRMODEM"
 		uci delete network.wan$CURRMODEM
 		uci set network.wan$CURRMODEM=interface
 		uci set network.wan$CURRMODEM.proto=dhcp
@@ -79,6 +82,7 @@ rebind() {
 		uci commit network
 		/etc/init.d/network reload
 		ifdown wan$CURRMODEM
+		$ROOTER/connect/retire_clat.sh "$CURRMODEM"
 		echo "1" > /tmp/modgone
 		log "Setting Modem Removal flag (2)"
 		if [[ -n "$CPORT" ]] && [[ ! `echo $NOCFUN | grep -o "$VENDOR"` ]]; then

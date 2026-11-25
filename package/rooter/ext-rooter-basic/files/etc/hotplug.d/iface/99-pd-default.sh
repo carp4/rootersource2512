@@ -22,6 +22,13 @@
 # same script on the working 25.12.5 build, which has a working uplink and
 # working LAN clients with exactly this pair of routes present.
 #
+# A variant with NO gateway also exists: MBIM installs only a source-locked
+# "default from <prefix> dev wwan0" with no `via`. There is no gateway to
+# mirror, but the router's own default source selection still needs a usable
+# route to reach the carrier's ULA resolvers (fd00:976a::9/:10). In that case
+# a plain "default dev <dev>" is installed instead, at metric 1024 so it stays
+# behind the modem's own metric-10 route. QMI/ECM keep the via-based path.
+#
 # WHY THIS IS NOT A VERBATIM COPY OF THE GOLD
 # The gold (z8102-custom-config 89-pd-default-fix) hardcodes:
 #
@@ -58,25 +65,49 @@
 # packaged hotplug rather than a uci-defaults, because ROOter builds its
 # interfaces at boot: the route has to be installed per-ifup, not once.)
 
+# Clean up the plain fallback default installed for source-locked (MBIM) links.
+if [ "$ACTION" = "ifdown" ]; then
+	. /lib/functions/network.sh
+	network_get_device dev "$INTERFACE"
+	[ -n "$dev" ] && ip -6 route del default dev "$dev" metric 1024 2>/dev/null
+	exit 0
+fi
+
 case "$ACTION" in
 	ifup | connected | ifupdate) ;;
 	*) exit 0 ;;
 esac
 
-# Resolve the underlying device. network.$IF.device may itself be a logical
-# name ('@wanN'), which needs one more dereference. This is the same
-# dereference 50-z8102-wan6-mwan3 already does in this tree.
-dev=$(uci -q get network."$INTERFACE".device 2>/dev/null)
-case "$dev" in
-	@*) dev=$(uci -q get network."${dev#@}".device 2>/dev/null) ;;
-esac
-[ -n "$dev" ] || dev="$INTERFACE"
+# Resolve the device from netifd's own view of the interface. uci has no
+# device for dynamically created interfaces (wanN_6, CLATn): addv6() creates
+# them with `ubus call network add_dynamic` and never writes a config section,
+# so the old lookup fell through to dev="$INTERFACE" and matched no route.
+. /lib/functions/network.sh
+network_get_device dev "$INTERFACE"
+[ -n "$dev" ] || exit 0
 
 # No IPv6 default on this device means it is not a v6 uplink (yet), or has
 # withdrawn. Either way there is nothing to mirror.
 GW=$(ip -6 route show default dev "$dev" 2>/dev/null \
 	| sed -n 's/.* via \([^ ]*\).*/\1/p' | head -n1)
-[ -n "$GW" ] || exit 0
+
+if [ -z "$GW" ]; then
+	# Some modem protocols (observed on MBIM) install only a source-locked
+	# default with no gateway: "default from <prefix> dev <dev>". Default
+	# source selection then cannot reach ULA resolvers such as fd00:976a::9.
+	# Mirror it as a plain device default so the router itself can reach the
+	# carrier resolver; the explicit metric keeps it a fallback behind the
+	# modem's own metric-10 source-locked route.
+	ip -6 route show default dev "$dev" 2>/dev/null | grep -q . || exit 0
+	if ip -6 route replace default dev "$dev" metric 1024 2>/dev/null; then
+		logger -t pd-default "$INTERFACE ($dev): plain v6 default dev route"
+	elif ip -6 route add default dev "$dev" metric 1024 2>/dev/null; then
+		logger -t pd-default "$INTERFACE ($dev): plain v6 default dev route (add)"
+	else
+		logger -t pd-default "$INTERFACE ($dev): could not install default dev route"
+	fi
+	exit 0
+fi
 
 if ip -6 route replace default via "$GW" dev "$dev" 2>/dev/null; then
 	logger -t pd-default "$INTERFACE ($dev): plain v6 default via $GW for LAN clients"

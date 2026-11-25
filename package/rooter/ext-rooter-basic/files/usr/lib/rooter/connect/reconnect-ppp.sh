@@ -18,6 +18,7 @@ rm -f $ROOTER_LINK/getsignal$CURRMODEM
 jkillall con_monitor$CURRMODEM
 rm -f $ROOTER_LINK/con_monitor$CURRMODEM
 ifdown wan$INTER
+$ROOTER/connect/retire_clat.sh "$INTER"
 MAN=$(uci get modem.modem$CURRMODEM.manuf)
 MOD=$(uci get modem.modem$CURRMODEM.model)
 $ROOTER/signal/status.sh $CURRMODEM "$MAN $MOD" "Reconnecting"

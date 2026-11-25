@@ -633,6 +633,7 @@ if [ "$ACTION" = remove ]; then
 				fi
 			fi
 			ifdown wan$INTER
+			$ROOTER/connect/retire_clat.sh "$INTER"
 			uci delete network.wan$INTER
 			uci set network.wan$INTER=interface
 			uci set network.wan$INTER.proto=dhcp
@@ -652,6 +653,7 @@ if [ "$ACTION" = remove ]; then
 			uci commit network
 			/etc/init.d/network reload
 			ifdown wan$INTER
+			$ROOTER/connect/retire_clat.sh "$INTER"
 			PID=$(ps |grep "getsignal$retresult" | grep -v grep |head -n 1 | awk '{print $1}')
 			kill -9 $PID
 			rm -f $ROOTER_LINK/getsignal$retresult

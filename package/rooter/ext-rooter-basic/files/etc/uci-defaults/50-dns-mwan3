@@ -1,0 +1,21 @@
+#!/bin/sh
+# Public resolvers as a backup to the carrier's, only where mwan3 is
+# installed: failover needs a resolver that survives a member going down,
+# and the carrier's resolvers arrive on the dead uplink.
+[ -f /etc/config/mwan3 ] || exit 0
+uci -q get dhcp.@dnsmasq[0] >/dev/null 2>&1 || exit 0
+
+add_server() {
+	case " $(uci -q get dhcp.@dnsmasq[0].server) " in
+		*" $1 "*) return 0 ;;
+	esac
+	uci add_list dhcp.@dnsmasq[0].server="$1"
+}
+
+add_server 9.9.9.9
+add_server 149.112.112.112
+add_server 2620:fe::fe
+add_server 2620:fe::9
+
+uci commit dhcp
+exit 0

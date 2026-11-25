@@ -484,7 +484,13 @@ _proto_mbim_setup() {
 
 	if [ $enb = "1" ]; then
 		if [ "$v6cap" -gt 0 ]; then
-			local zone="$(fw3 -q network "$interface" 2>/dev/null)"
+			local zone
+			if [ -x /sbin/fw4 ]; then
+				zone="$(fw4 -q network "$interface" 2>/dev/null)"
+			else
+				zone="$(fw3 -q network "$interface" 2>/dev/null)"
+			fi
+			[ -z "$zone" ] && zone="wan"
 		fi
 		if [ "$v6cap" = 2 ]; then
 			log "Adding IPv6 dynamic interface"
@@ -515,6 +521,7 @@ _proto_mbim_setup() {
 			proto_add_dynamic_defaults
 			json_close_object
 			ubus call network add_dynamic "$(json_dump)"
+			clat_created=1
 		fi
 	fi
 

@@ -5,3 +5,45 @@
 # Internal uci firewall chains are flushed and recreated on reload, so
 # put custom rules into the root chains e.g. INPUT or FORWARD or into the
 # special user chains, e.g. input_wan_rule or postrouting_lan_rule.
+
+# package/network/config/firewall
+# Masquerade LAN IPv6 on each modem/WAN device so a modem-only uplink works
+# without a delegated prefix. The fw3 config has no masq6 option, so this is
+# done with ip6tables directly; it needs kmod-ipt-nat6/kmod-nf-nat6 enabled
+# in .config_h721. fw3 sources this file with config() disabled: use uci CLI.
+fw3_nat66_setup() {
+	# No nat table means no kernel NAT66 support. Leave the box untouched.
+	ip6tables -t nat -n -L POSTROUTING >/dev/null 2>&1 || return 0
+
+	. /lib/functions/network.sh
+
+	local chain=fw3_nat66 name dev lan_dev seen=""
+
+	# Never translate traffic destined for the LAN itself.
+	network_get_device lan_dev lan
+
+	if ip6tables -t nat -n -L "$chain" >/dev/null 2>&1; then
+		ip6tables -t nat -F "$chain"
+	else
+		ip6tables -t nat -N "$chain" || return 0
+	fi
+
+	for name in $(uci -q show network 2>/dev/null |
+		sed -n 's/^network\.\([^.=]*\)\.[^.=]*=.*/\1/p' | sort -u); do
+		dev=""
+		network_get_device dev "$name" || continue
+		[ -n "$dev" ] || continue
+		[ "$dev" = "$lan_dev" ] && continue
+		case "$dev" in lo|br-*|wlan*) continue ;; esac
+		case " $seen " in *" $dev "*) continue ;; esac
+		# Only devices holding a global IPv6 address are useful egresses;
+		# this keeps CLAT and modem interfaces in, link-local-only out.
+		ip -6 -o addr show dev "$dev" scope global 2>/dev/null | grep -q . || continue
+		seen="$seen $dev"
+		ip6tables -t nat -A "$chain" -o "$dev" -j MASQUERADE
+	done
+
+	ip6tables -t nat -C POSTROUTING -j "$chain" 2>/dev/null || \
+		ip6tables -t nat -A POSTROUTING -j "$chain"
+}
+fw3_nat66_setup

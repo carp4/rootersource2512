@@ -439,6 +439,7 @@ if [ ! -z "$RECON" ]; then
 	jkillall mbim_monitor$CURRMODEM
 	rm -f $ROOTER_LINK/mbim_monitor$CURRMODEM
 	ifdown wan$INTER
+	$ROOTER/connect/retire_clat.sh "$INTER"
 	CPORT=$(uci -q get modem.modem$CURRMODEM.commport)
 	WWANX=$(uci -q get modem.modem$CURRMODEM.wwan)
 	WDMNX=$(uci -q get modem.modem$CURRMODEM.wdm)

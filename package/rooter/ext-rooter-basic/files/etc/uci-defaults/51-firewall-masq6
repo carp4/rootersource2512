@@ -1,0 +1,12 @@
+#!/bin/sh
+# This image uses firewall4 (nftables). Its stock config masquerades IPv4 only;
+# a modem-only IPv6 uplink needs IPv6 masquerading on the wan zone too.
+# Detect firewall4 by its fw4 binary, so this is a no-op on firewall3 images.
+[ -x /sbin/fw4 ] || exit 0
+
+zone=$(uci -q show firewall 2>/dev/null | sed -n 's/^firewall\.\([^.=]*\)\.name=wan$/\1/p' | head -1)
+[ -n "$zone" ] || exit 0
+
+uci -q set firewall."$zone".masq6=1
+uci commit firewall
+exit 0

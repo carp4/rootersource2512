@@ -27,6 +27,21 @@ while [ 1 -lt 6 ]; do
 			export ATCMD="$ATC"
 		fi
 		OX=$(gcom -d $PORT -s $ROOTER_GCOM$GCOM 2>/dev/null)
+		gcom_rc=$?
+		# comgt can die on a signal mid-command; the shell keeps running but
+		# the reply is empty or truncated. Log it and give the same AT command
+		# one fresh attempt, then carry on with whatever reply we have.
+		if [ "$gcom_rc" -ge 128 ]; then
+			log "gcom died (rc=$gcom_rc) on $PORT ($GCOM); retrying once"
+			rm -rf "${LOCKDIR}"
+			sleep 1
+			if mkdir "${LOCKDIR}" &>/dev/null; then
+				echo "$$" > "${PIDFILE}"
+				OX=$(gcom -d $PORT -s $ROOTER_GCOM$GCOM 2>/dev/null)
+				gcom_rc=$?
+				[ "$gcom_rc" -ge 128 ] && log "gcom died again (rc=$gcom_rc) on $PORT ($GCOM)"
+			fi
+		fi
 		if [ ! -e /tmp/block ]; then
 			/usr/lib/rooter/log/at-logger "$PORT $OX"
 		fi

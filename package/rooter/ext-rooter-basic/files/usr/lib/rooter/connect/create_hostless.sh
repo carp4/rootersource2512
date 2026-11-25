@@ -265,6 +265,56 @@ get_tty_fix() {
 	CPORT=$(echo "$TTYDEVS" | cut -d' ' -f"$POS" | grep -o "[[:digit:]]\+")
 }
 
+# Classify one PDP address token by shape. Emits "4:<addr>" for IPv4,
+# "6:<addr>" for IPv6 (hex or 16-octet dotted-decimal), nothing for unknown.
+#
+# AT+CGPADDR uses the AT+CGPIAF default representation: a 128-bit IPv6 address
+# is returned as 16 dotted-decimal octets, not hex. IPv6_decTOhex() converts
+# that form. Validate every octet numerically before it runs shell arithmetic.
+#
+# A blind cut -f2 on a multi-address reply can concatenate fields, so the whole
+# token is validated; an unknown shape fails open rather than guessing a
+# family (a wrong IPv4 guess would tear down a working CLAT on an IPv6 SIM).
+classify_pdp_token() {
+	local token="$1"
+	local dots octet n
+
+	[ -n "$token" ] || return 0
+
+	dots=$(echo "$token" | tr -cd . | wc -c)
+
+	if [ "$dots" -eq 3 ] || [ "$dots" -eq 15 ]; then
+		n=0
+		for octet in $(echo "$token" | tr . ' '); do
+			n=$((n + 1))
+			case "$octet" in
+				''|*[!0-9]*) return 0 ;;
+			esac
+			[ "${#octet}" -le 3 ] || return 0
+			[ "$octet" -le 255 ] || return 0
+		done
+		[ "$n" -eq $((dots + 1)) ] || return 0
+		if [ "$dots" -eq 3 ]; then
+			echo "4:$token"
+		else
+			echo "6:$(IPv6_decTOhex "$token")"
+		fi
+		return 0
+	fi
+
+	if [ "$dots" -eq 0 ]; then
+		case "$token" in
+			''|*[!0-9a-fA-F:]*) return 0 ;;
+		esac
+		echo "$token" | grep -q ':' || return 0
+		echo "$token" | grep -q '[0-9a-fA-F]' || return 0
+		echo "6:$token"
+		return 0
+	fi
+
+	return 0
+}
+
 get_ip() {
 	ATCMDD="AT+CGPIAF=1,1,1,0;+CGPADDR"
 	OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
@@ -361,6 +411,46 @@ addv6() {
 	INTER=$TINTER
 	uci commit network
 	ifup wan$INTER"_6"
+}
+
+addclat() {
+	# IPv6-only ECM: create the same CLAT<n> dynamic interface QMI/MBIM use.
+	# 464xlat.sh derives a per-modem ULA anycast from the name and registers
+	# 192.0.0.1/32 so mwan3 2.11 can find an IPv4 source on the tracked device.
+	. /lib/functions.sh
+	. /lib/netifd/netifd-proto.sh
+
+	# 464xlat needs its tunlink up before the dynamic interface is registered:
+	# setup fails with no retry when wan${INTER}_6 is still coming up. The
+	# preserved path reaches here ~9 s after addv6() fires ifup, while the
+	# cold path has ~165 lines of AT work in between and normally finds it
+	# already up. Wait in both paths so CLAT is never created on a down link.
+	w6cnt=0
+	while ! ifstatus wan${INTER}_6 2>/dev/null | grep -q '"up": true'; do
+		w6cnt=$((w6cnt+1))
+		if [ "$w6cnt" -ge 30 ]; then
+			log "wan${INTER}_6 not up after 30s - not adding CLAT$INTER"
+			return 1
+		fi
+		sleep 1
+	done
+
+	log "Adding 464XLAT (CLAT) dynamic interface for IPv6-only modem"
+
+	json_init
+	json_add_string name "CLAT$INTER"
+	json_add_string proto "464xlat"
+	json_add_string tunlink "wan${INTER}_6"
+	json_add_string zone "wan"
+	json_close_object
+	ubus call network add_dynamic "$(json_dump)"
+
+	if [ -e /etc/config/mwan3 ]; then
+		uci set mwan3.CLAT$INTER.enabled=1
+		uci set mwan3.wan$INTER.enabled=0
+		uci commit mwan3
+		/usr/sbin/mwan3 restart
+	fi
 }
 
 fcc_unlock() {
@@ -492,6 +582,19 @@ if [ $SP -gt 0 ]; then
 	uci set modem.modem$CURRMODEM.commport=$CPORT
 	uci commit modem
 
+	# Preserved-session fast path. Decide it here, before preconnect and
+	# bandmask, so a modem that is already carrying a PDP does not pay for the
+	# AT-side bring-up and only then get checked. The preserve block further
+	# down repeats the same read-only check and does the actual setup; this
+	# only records the decision so the bring-up below can be skipped.
+	ifname="$(if [ "$MATCH" ]; then for a in /sys/class/net/*; do readlink $a; done | grep "$MATCH"; fi | xargs -r basename)"
+	PRESERVE=$(uci -q get modem.modeminfo$CURRMODEM.preserve)
+	[ -z "$PRESERVE" ] && PRESERVE=1
+	PRESERVED=0
+	if [ "$PRESERVE" = "1" ] && [ -n "$ifname" ] && modem_already_connected "$ifname"; then
+		PRESERVED=1
+	fi
+
 	$ROOTER/sms/check_sms.sh $CURRMODEM &
 
 	if [ -e /etc/config/wizard ]; then
@@ -505,6 +608,9 @@ if [ $SP -gt 0 ]; then
 		uci commit wizard
 	fi
 
+	# A preserved session skips the AT-side bring-up below. The preserve
+	# branch refreshes the band info itself instead.
+	if [ "$PRESERVED" != "1" ]; then
 	if [ -e $ROOTER/connect/preconnect.sh ]; then
 		$ROOTER/connect/preconnect.sh $CURRMODEM
 	fi
@@ -575,6 +681,8 @@ if [ $SP -gt 0 ]; then
 		fcc_unlock
 		$ROOTER/connect/bandmask $CURRMODEM 2
 		uci commit modem
+	fi
+	# end of the AT-side bring-up skipped for a preserved session
 	fi
 	if [ -e $ROOTER/simlock.sh ]; then
 		$ROOTER/simlock.sh $CURRMODEM
@@ -682,15 +790,25 @@ uci commit modem
 PRESERVE=$(uci -q get modem.modeminfo$CURRMODEM.preserve)
 [ -z "$PRESERVE" ] && PRESERVE=1
 if [ "$PRESERVE" = "1" ] && [ -n "$ifname" ]; then
-	if modem_already_connected "$ifname"; then
+	if [ "$PRESERVED" = "1" ]; then
 		log "Preserving existing modem connection (no AT-command changes)"
 		rm -f /tmp/usbwait
+		# The AT-side bring-up is skipped for a preserved session, so the
+		# band info it normally refreshes is refreshed here instead, with the
+		# same call the normal path makes for this modem type.
+		case "$SP" in
+			4|8|9) $ROOTER/connect/bandmask $CURRMODEM 2 ;;
+			5) $ROOTER/connect/bandmask $CURRMODEM 1 ;;
+		esac
+		uci commit modem
 		# ROOter-side post-connect steps run in the SAME order as the normal
-		# path (L725-730): TTL/HL + CAKE are applied before connection status
-		# is flagged, so the chkconn watcher's 'Normal Exit' stays the last
-		# log line, matching the normal path (connected=1 written at L1266,
-		# after the TTL block). AT-side machinery is never replicated here -
-		# the modem already owns the session.
+		# path (handlettl right after the ECM port is mapped): TTL/HL + CAKE
+		# are applied before connection status is flagged. The separate
+		# chkconn watchdog logs 'Normal Exit' as soon as connected=1 is set,
+		# which is BEFORE this branch finishes its mwan3 restart and PDP/CLAT
+		# work; that line is not an end-of-script marker.
+		# AT-side machinery is never replicated here - the modem already owns
+		# the session.
 		hostless=$(uci -q get modem.modeminfo$CURRMODEM.hostless)
 		$ROOTER/connect/handlettl.sh $CURRMODEM "$hostless" &
 		if [ -e $ROOTER/connect/quic_bypass.sh ]; then
@@ -722,8 +840,9 @@ if [ "$PRESERVE" = "1" ] && [ -n "$ifname" ]; then
 		ln -s $ROOTER/connect/conmon.sh $ROOTER_LINK/con_monitor$CURRMODEM
 		$ROOTER_LINK/con_monitor$CURRMODEM $CURRMODEM &
 		# Connection status is flagged only AFTER the ROOter-side post-connect
-		# steps (mirroring normal-path L1266) so the chkconn watcher's
-		# 'Normal Exit' always lands after TTL/HL/PostConnect/TimeZone logs.
+		# steps (mirroring the normal path), so the watchdog's 'Normal Exit'
+		# lands after TTL/HL/PostConnect/TimeZone logs but before the mwan3
+		# restart and PDP/CLAT decision below.
 		uci set modem.modem$CURRMODEM.connected=1
 		uci commit modem
 		if [ $SP -gt 0 ]; then
@@ -738,19 +857,67 @@ if [ "$PRESERVE" = "1" ] && [ -n "$ifname" ]; then
 				fi
 			fi
 		fi
-		CLB=1
-		if [ -e /etc/config/mwan3 ]; then
-			ENB=$(uci -q get mwan3.wan$INTER.enabled)
-			if [ ! -z "$ENB" ]; then
-				if [ "$CLB" = "1" ]; then
-					uci set mwan3.wan$INTER.enabled=1
-				else
-					uci set mwan3.wan$INTER.enabled=0
-				fi
-				uci commit mwan3
-				/usr/sbin/mwan3 restart
+		# IPv6-only detection for the preserved data session. The modem owns
+		# the PDP context here, so this stays read-only: no AT+CGPIAF write.
+		# Classify every address field as a whole; a blind cut -f2 concatenates
+		# fields and can look like an IPv4-only PDP.
+		PC4=""
+		PC6=""
+		log "Checking preserved PDP addresses for CLAT decision"
+		if [ -n "$CPORT" ]; then
+			ATCMDD="AT+CGPADDR"
+			OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
+			OX=$(echo "$OX" | grep "^+CGPADDR: $CID,")
+			for ADDR in $(echo "$OX" | cut -d, -f2- | tr -d '"' | tr ',' ' '); do
+				KIND=$(classify_pdp_token "$ADDR")
+				case "$KIND" in
+					4:*) [ -n "$PC4" ] || PC4="${KIND#4:}" ;;
+					6:*) [ -n "$PC6" ] || PC6="${KIND#6:}" ;;
+				esac
+			done
+			log "Preserved PDP address(es): $PC4 $PC6"
+
+			# Some modems do not answer CGPADDR for the active CID. Fall back
+			# to the read-only 3GPP CGCONTRDP query before deciding. It is a
+			# capability-gated attempt: failure is non-fatal and leaves
+			# PC4/PC6 empty so the existing leave branch runs.
+			if [ -z "$PC4" ] && [ -z "$PC6" ]; then
+				ATCMDD="AT+CGCONTRDP=$CID"
+				CX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
+				CX=$(echo "$CX" | grep "^+CGCONTRDP: $CID,")
+				for ADDR in $(echo "$CX" | cut -d, -f3 | tr -d '"' | tr '/+^;' '    '); do
+					KIND=$(classify_pdp_token "$ADDR")
+					case "$KIND" in
+						4:*) [ -n "$PC4" ] || PC4="${KIND#4:}" ;;
+						6:*) [ -n "$PC6" ] || PC6="${KIND#6:}" ;;
+					esac
+				done
+				log "Preserved PDP address(es) via CGCONTRDP: $PC4 $PC6"
 			fi
 		fi
+		# A valid IPv4 means dual-stack or IPv4-only and always retires CLAT,
+		# with or without IPv6. Only a global-unicast IPv6 with no IPv4 gets a
+		# CLAT (QMI/MBIM v6cap=1). Nothing parsed -> leave state unchanged:
+		# a malformed reply must not take IPv4 dark on an IPv6-only SIM.
+		CLAT_ACTION=retire
+		if [ -z "$PC4" -a -z "$PC6" ]; then
+			log "Preserved PDP addresses unparseable; leaving CLAT state unchanged"
+			CLAT_ACTION=leave
+		elif [ -n "$PC6" ] && [ -z "$PC4" ]; then
+			case "$PC6" in
+				[23]*) CLAT_ACTION=add ;;
+				*) log "Preserved IPv6 is not global unicast; no CLAT" ;;
+			esac
+		fi
+		log "Preserved PDP CLAT decision: $CLAT_ACTION (ipv4='$PC4' ipv6='$PC6')"
+		if [ "$CLAT_ACTION" = "add" ]; then
+			addclat
+		elif [ "$CLAT_ACTION" = "retire" ]; then
+			# Never leave a CLAT up unless this is a global-v6-only PDP.
+			log "Retiring CLAT$INTER (usable IPv4 present in PDP)"
+			$ROOTER/connect/retire_clat.sh "$INTER"
+		fi
+		log "Preserved connection setup complete"
 		exit 0
 	fi
 fi
@@ -1356,6 +1523,21 @@ if [ -e /etc/config/mwan3 ]; then
 		else
 			uci set mwan3.wan$INTER.enabled=0
 		fi
+		uci commit mwan3
+		/usr/sbin/mwan3 restart
+	fi
+fi
+
+# IPv6-only ECM (normal path): get_ip()/check_ip() already parsed the modem's
+# PDP addresses, so only add CLAT when v6 is present and there is no real v4
+# PDP. wan${INTER}_6 must exist; addclat() relies on its host dependency.
+if [ -z "$ip4" -a -n "$ip6" ] && uci -q get network.wan${INTER}_6 >/dev/null 2>&1; then
+	addclat
+else
+	if [ -e /etc/config/mwan3 ]; then
+		uci set mwan3.wan$INTER.enabled=1
+		uci set mwan3.wan${INTER}_6.enabled=1
+		uci set mwan3.CLAT$INTER.enabled=0
 		uci commit mwan3
 		/usr/sbin/mwan3 restart
 	fi

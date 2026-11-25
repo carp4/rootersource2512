@@ -26,7 +26,7 @@ if [ "$watch" = "0" ]; then
 	while [ $timeout -ge 0 ]; do
 		conn=$(uci -q get modem.modem$CURRMODEM.connected)
 		if [ "$conn" = '1' ]; then
-			log "Normal Exit"
+			log "Connection Watchdog - Normal Exit"
 			exit 0
 		fi
 		log "$timeout"

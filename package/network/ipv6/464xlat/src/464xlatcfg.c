@@ -61,6 +61,20 @@ int main(int argc, const char *argv[])
 	prefix[sizeof(prefix) - 1] = 0;
 	strncpy(prefix, argv[3], sizeof(prefix) - 1);
 
+	/* An explicit argument may be a bare DNS64 AAAA rather than a prefix.
+	 * Mask it to the RFC6052 /96 prefix nat46 expects; a prefix that already
+	 * has an explicit length is passed through unchanged. If it is not a
+	 * valid address, clear it so the resolver fallback below still runs. */
+	if (prefix[0] && !strchr(prefix, '/')) {
+		struct in6_addr a6;
+		if (inet_pton(AF_INET6, prefix, &a6) == 1) {
+			a6.s6_addr32[3] = 0;
+			inet_ntop(AF_INET6, &a6, prefix, sizeof(prefix) - 4);
+			strcat(prefix, "/96");
+		} else
+			prefix[0] = 0;
+	}
+
 	if (!prefix[0]) {
 		struct addrinfo hints = { .ai_family = AF_INET6 }, *res;
 		if (getaddrinfo("ipv4only.arpa", NULL, &hints, &res) || !res) {

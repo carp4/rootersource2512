@@ -19,6 +19,7 @@ jkillall con_monitor$CURRMODEM
 rm -f $ROOTER_LINK/con_monitor$CURRMODEM
 ifdown wan$INTER
 ifdown wan${INTER}_6
+$ROOTER/connect/retire_clat.sh "$INTER"
 
 MAN=$(uci get modem.modem$CURRMODEM.manuf)
 MOD=$(uci get modem.modem$CURRMODEM.model)

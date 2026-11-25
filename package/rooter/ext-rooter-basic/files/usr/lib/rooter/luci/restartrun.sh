@@ -232,6 +232,7 @@ uci set modem.modeminfo$CURRMODEM=minfo$CURRMODEM
 uci commit modem
 
 ifdown wan$INTER
+$ROOTER/connect/retire_clat.sh "$INTER"
 uci delete network.wan$CURRMODEM
 uci set network.wan$CURRMODEM=interface
 uci set network.wan$CURRMODEM.proto=dhcp
