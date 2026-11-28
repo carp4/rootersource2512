@@ -126,6 +126,37 @@ pwrtoggle() {
 	fi
 }
 
+usb_rebind() {
+	DEV=$(uci -q get modem.modem$CURRMODEM.device)
+	case "$DEV" in
+		""|usb[0-9]*|[0-9]-0|*[!0-9.-]*) return 1 ;;
+	esac
+	[ -e "/sys/bus/usb/devices/$DEV" ] || return 1
+
+	# Refuse if this device is shared with, parent of, or child of another modem.
+	for M in $(uci show modem 2>/dev/null | grep '=modem$' | cut -d. -f2 | sed 's/^modem//'); do
+		[ "$M" = "$CURRMODEM" ] && continue
+		ODEV=$(uci -q get modem.modem$M.device)
+		[ -z "$ODEV" ] && continue
+		[ "$ODEV" = "$DEV" ] && { log "USB rebind skipped: modem $M shares $DEV"; return 1; }
+		case "$ODEV" in
+			"$DEV".*|"$DEV":*) log "USB rebind skipped: $DEV is parent of modem $M ($ODEV)"; return 1 ;;
+		esac
+		case "$DEV" in
+			"$ODEV".*|"$ODEV":*) log "USB rebind skipped: $DEV is under modem $M ($ODEV)"; return 1 ;;
+		esac
+	done
+
+	[ -w /sys/bus/usb/drivers/usb/unbind ] || return 1
+	[ -w /sys/bus/usb/drivers/usb/bind ] || return 1
+
+	log "USB rebind fallback on $DEV (modem $CURRMODEM only)"
+	echo "$DEV" > /sys/bus/usb/drivers/usb/unbind
+	sleep 5
+	echo "$DEV" > /sys/bus/usb/drivers/usb/bind
+	return 0
+}
+
 ifname1="ifname"
 if [ -e /etc/newstyle ]; then
 	ifname1="device"
@@ -232,11 +263,16 @@ else
 		*"Can't open device"*) FAILED=1 ;;
 	esac
 	if [ "$FAILED" = "1" ]; then
-		log "Hard modem reset FAILED rc=$RC $OX"
-		exit 1
+		log "Hard modem reset FAILED rc=$RC $OX - attempting recovery"
+		RESET_FAILED=1
+		pwrtoggle
+		if [ "$toggle" != "1" ]; then
+			usb_rebind
+		fi
+	else
+		log "Hard modem reset done $OX"
+		pwrtoggle
 	fi
-	log "Hard modem reset done $OX"
-	pwrtoggle
 fi
 
 uci delete modem.modeminfo$CURRMODEM
@@ -310,3 +346,5 @@ if [ "$proto" = 91 ]; then
 	sleep 2
 
 fi
+
+[ "$RESET_FAILED" = "1" ] && exit 1
