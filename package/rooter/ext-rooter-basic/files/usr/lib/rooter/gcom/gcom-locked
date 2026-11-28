@@ -20,8 +20,12 @@ ATC=$4
 LOCKDIR="/tmp/lockgcom$CURRMODEM"
 PIDFILE="${LOCKDIR}/PID"
 
-while [ 1 -lt 6 ]; do
+LOCKED=0
+ATTEMPT=0
+LOCK_ATTEMPTS=30
+while [ "$ATTEMPT" -lt "$LOCK_ATTEMPTS" ]; do
 	if mkdir "${LOCKDIR}" &>/dev/null; then
+		LOCKED=1
 		echo "$$" > "${PIDFILE}"
 		if [ ! -z "$ATC" ]; then
 			export ATCMD="$ATC"
@@ -71,9 +75,15 @@ while [ 1 -lt 6 ]; do
  				rm -rf "${LOCKDIR}"
 			fi
 		fi
+		ATTEMPT=$((ATTEMPT + 1))
 		sleep 1
 	fi
 done
+
+if [ "$LOCKED" -ne 1 ]; then
+	log "Could not acquire ${LOCKDIR} after $LOCK_ATTEMPTS attempts; skipping AT command"
+	exit 1
+fi
 
 rm -rf "${LOCKDIR}"
 echo "$OX"

@@ -202,28 +202,40 @@ if [ "$proto" = 91 ]; then
 	#sleep 20
 	rm /tmp/usbwait
 else
+	RC=0
 	if [ $uVid != "2c7c" ]; then
 		if [ $uVid = "0e8d" -o $uVid = "8087" -o $uVid = "2cb7" -o $uVid = "1508" ]; then
 			if [ ! -z "$CPORT" ]; then
 				ATCMDD="AT+CFUN=15"
 				OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
+				RC=$?
 			fi
 		else
 			if [ ! -z "$CPORT" ]; then
 				ATCMDD="AT+CFUN=1,1"
 				OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
+				RC=$?
 			fi
 		fi
-		log "Hard modem reset done $OX"
 	else
 		if [ ! -z "$CPORT" ]; then
 			ATCMDD="AT+QPOWD=0"
 			OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
 			ATCMDD="AT+CFUN=1,1"
 			OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
+			RC=$?
 		fi
-		log "Hard modem reset done $OX"
 	fi
+	FAILED=0
+	[ "$RC" -ne 0 ] && FAILED=1
+	case "$OX" in
+		*"Can't open device"*) FAILED=1 ;;
+	esac
+	if [ "$FAILED" = "1" ]; then
+		log "Hard modem reset FAILED rc=$RC $OX"
+		exit 1
+	fi
+	log "Hard modem reset done $OX"
 	pwrtoggle
 fi
 

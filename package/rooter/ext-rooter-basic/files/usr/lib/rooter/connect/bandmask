@@ -93,10 +93,16 @@ sierrabandmask() {
 			fi
 			OK=8
 			EOK=$(echo $BND | cut -d, -f$OK)
-			while [ $EOK != "OK" ]; do
+			NF=$(echo "$BND" | awk -F, '{print NF}')
+			[ -n "$NF" ] || NF=0
+			while [ "$OK" -le "$NF" ] && [ "$EOK" != "OK" ]; do
 				OK=$(( OK + 1 ))
 				EOK=$(echo $BND | cut -d, -f$OK)
 			done
+			if [ "$EOK" != "OK" ]; then
+				log "L Band Mask reply has no OK marker; skipping"
+				return 1
+			fi
 			if [ $enb == "1" ]; then
 				log "$OK"
 			fi
@@ -187,12 +193,18 @@ quebandmask() {
 		bd=5
 		msk=""
 		L1=$(echo $qm | cut -d: -f"$bd")
-		while [ $L1 != "OK" ]
+		NF=$(echo "$qm" | awk -F: '{print NF}')
+		[ -n "$NF" ] || NF=0
+		while [ "$bd" -le "$NF" ] && [ "$L1" != "OK" ]
 		do
 			msk=$msk$L1" "
 			bd=$((bd+1))
 			L1=$(echo $qm | cut -d: -f"$bd")
 		done
+		if [ "$L1" != "OK" ]; then
+			log "band reply has no OK marker; skipping"
+			return 1
+		fi
 		L1=$(encodemask $msk)
 		if [ -z "$L1" ]; then
 			L1="0"
@@ -211,13 +223,19 @@ quebandmask() {
 			bd=5
 			msk=""
 			L5=$(echo $qm | cut -d: -f"$bd")
+			NF=$(echo "$qm" | awk -F: '{print NF}')
+			[ -n "$NF" ] || NF=0
 
-			while [ $L5 != "OK" ]
+			while [ "$bd" -le "$NF" ] && [ "$L5" != "OK" ]
 			do
 				msk=$msk$L5" "
 				bd=$((bd+1))
 				L5=$(echo $qm | cut -d: -f"$bd")
 			done
+			if [ "$L5" != "OK" ]; then
+				log "nsa_nr5g_band reply has no OK marker; skipping"
+				return 1
+			fi
 			if [ -z "$msk" -o $msk = "0" ]; then
 				L5="0"
 			else
@@ -233,13 +251,19 @@ quebandmask() {
 			bd=5
 			msk=""
 			L6=$(echo $qm | cut -d: -f"$bd")
+			NF=$(echo "$qm" | awk -F: '{print NF}')
+			[ -n "$NF" ] || NF=0
 
-			while [ $L6 != "OK" ]
+			while [ "$bd" -le "$NF" ] && [ "$L6" != "OK" ]
 			do
 				msk=$msk$L6" "
 				bd=$((bd+1))
 				L6=$(echo $qm | cut -d: -f"$bd")
 			done
+			if [ "$L6" != "OK" ]; then
+				log "nr5g_band reply has no OK marker; skipping"
+				return 1
+			fi
 			if [ -z "$msk" -o $msk = "0" ]; then
 				L6="0"
 			else
@@ -391,12 +415,18 @@ t77mask() {
 	fi
 	msk=""
 	L1=$(echo $qm | cut -d: -f"$bd")
-	while [ $L1 != "OK" ]
+	NF=$(echo "$qm" | awk -F: '{print NF}')
+	[ -n "$NF" ] || NF=0
+	while [ "$bd" -le "$NF" ] && [ "$L1" != "OK" ]
 	do
 		msk=$msk$L1" "
 		bd=$((bd+1))
 		L1=$(echo $qm | cut -d: -f"$bd")
 	done
+	if [ "$L1" != "OK" ]; then
+		log "LTE band reply has no OK marker; skipping"
+		return 1
+	fi
 	L1=$(encodemask $msk)
 	if [ -z "$L1" ]; then
 		L1="0"

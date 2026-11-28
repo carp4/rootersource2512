@@ -16,6 +16,49 @@ sanitize() {
 	sed -e 's/[[:space:]]\+$//; s/[[:space:]]\+/_/g' "$@"
 }
 
+# Kill the descendants of a connect script before the script itself dies.
+# create_proto<N> is started as a plain background job (no private process
+# group), and helpers such as bandmask run in the foreground. Killing only the
+# parent leaves those helpers orphaned after a USB remove. The process table is
+# captured once, so the loop ends when no new descendant can be added.
+kill_connect_tree() {
+	local root="$1"
+	local rows="" family=" $root " new row child ppid victims stat rest pid
+
+	for stat in /proc/[0-9]*/stat; do
+		[ -r "$stat" ] || continue
+		pid=${stat#/proc/}; pid=${pid%/stat}
+		IFS= read -r rest < "$stat" || continue
+		rest=${rest##*) }
+		set -- $rest
+		ppid=$2
+		[ -n "$ppid" ] || continue
+		rows="$rows $pid:$ppid"
+	done
+	while :; do
+		new=""
+		for row in $rows; do
+			child=${row%%:*}
+			ppid=${row#*:}
+			case " $family " in
+				*" $ppid "*) ;;
+				*) continue ;;
+			esac
+			case " $family " in
+				*" $child "*) continue ;;
+			esac
+			family="$family $child"
+			new="$new $child"
+		done
+		[ -n "$new" ] || break
+	done
+	victims=""
+	for child in $family; do
+		[ "$child" = "$root" ] || victims="$victims $child"
+	done
+	[ -z "$victims" ] || kill -9 $victims 2>/dev/null
+}
+
 find_usb_attrs() {
 	local usb_dir="/sys$DEVPATH"
 	[ -f "$usb_dir/idVendor" ] || usb_dir="${usb_dir%/*}"
@@ -661,7 +704,10 @@ if [ "$ACTION" = remove ]; then
 			kill -9 $PID
 			rm -f $ROOTER_LINK/reconnect$retresult
 			PID=$(ps |grep "create_proto$retresult" | grep -v grep |head -n 1 | awk '{print $1}')
-			kill -9 $PID
+			if [ -n "$PID" ]; then
+				kill_connect_tree "$PID"
+				kill -9 "$PID"
+			fi
 			rm -f $ROOTER_LINK/create_proto$retresult
 			PID=$(ps |grep "processsms$retresult" | grep -v grep |head -n 1 | awk '{print $1}')
 			kill -9 $PID
