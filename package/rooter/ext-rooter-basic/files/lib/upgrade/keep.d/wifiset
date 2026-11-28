@@ -1,1 +1,4 @@
 /etc/wifiset
+/etc/wifiset.radio0
+/etc/wifiset.radio1
+/etc/wifiset.radio2
