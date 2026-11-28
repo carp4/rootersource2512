@@ -76,6 +76,13 @@ wifi_config() {
 			let radnum=$radnum+1
 			continue
 		fi
+		cur_ssid=$(uci -q get wireless.default_radio$radnum.ssid)
+		cur_enc=$(uci -q get wireless.default_radio$radnum.encryption)
+		if [ -n "$cur_ssid" ] && [ "$cur_ssid" != "OpenWrt" ] && [ "$cur_enc" != "none" ]; then
+			echo "0" > "/etc/wifiset.radio$radnum"
+			let radnum=$radnum+1
+			continue
+		fi
 		if [ -e /etc/customwifi ]; then
 			I=0
 			while IFS=$'\n' read -r line
