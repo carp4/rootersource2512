@@ -255,7 +255,7 @@ do_custom() {
 					uci set modem.modeminfo$CURRMODEM.hostless="$hostless"
 					config_get preserve $1 preserve
 					if [ -z "$preserve" ]; then
-						preserve="1"
+						preserve="0"
 					fi
 					uci set modem.modeminfo$CURRMODEM.preserve="$preserve"
 					config_get bwday $1 bwday
@@ -447,7 +447,7 @@ if [ $MATCH = 0 ]; then
 	uci set modem.modeminfo$CURRMODEM.hostless="$hostless"
 	preserve=$(uci -q get profile.default.preserve)
 	if [ -z "$preserve" ]; then
-		preserve="1"
+		preserve="0"
 	fi
 	uci set modem.modeminfo$CURRMODEM.preserve="$preserve"
 	bwday=$(uci -q get profile.default.bwday)

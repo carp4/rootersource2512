@@ -352,6 +352,17 @@ check_ip() {
 	fi
 }
 
+decide_preserve() {
+	# Effective preserve is set by get_profile.sh (default/custom match).
+	# Call after get_profile for custom-profile correctness.
+	PRESERVE=$(uci -q get modem.modeminfo$CURRMODEM.preserve)
+	[ -z "$PRESERVE" ] && PRESERVE=0
+	PRESERVED=0
+	if [ "$PRESERVE" = "1" ] && [ -n "$ifname" ] && modem_already_connected "$ifname"; then
+		PRESERVED=1
+	fi
+}
+
 modem_already_connected() {
 	# Read-only detection: a modem already carrying a live data session
 	# (e.g. its own connection manager like qmanager). NEVER runs disruptive
@@ -376,9 +387,17 @@ modem_already_connected() {
 
 	# Primary: read-only AT query. Same style as get_ip(). Pure read.
 	if [ -n "$CPORT" ]; then
-		local OX IPRES
+		local OX IPRES ADDR KIND
 		OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "AT+CGPADDR")
-		IPRES=$(echo "$OX" | grep "+CGPADDR:" | grep -oE "([0-9]{1,3}\.){3}[0-9]{1,3}|[0-9a-fA-F]+:")
+		IPRES=""
+		for ADDR in $(echo "$OX" | grep "^+CGPADDR:" | cut -d, -f2- | tr -d '"' | tr ',' ' '); do
+			KIND=$(classify_pdp_token "$ADDR")
+			case "$KIND" in
+				4:*|6:*)
+					IPRES="${IPRES:+$IPRES }${KIND#*:}"
+					;;
+			esac
+		done
 		if [ -n "$IPRES" ]; then
 			log "Modem already connected (AT+CGPADDR reports $IPRES)"
 			return 0
@@ -582,18 +601,8 @@ if [ $SP -gt 0 ]; then
 	uci set modem.modem$CURRMODEM.commport=$CPORT
 	uci commit modem
 
-	# Preserved-session fast path. Decide it here, before preconnect and
-	# bandmask, so a modem that is already carrying a PDP does not pay for the
-	# AT-side bring-up and only then get checked. The preserve block further
-	# down repeats the same read-only check and does the actual setup; this
-	# only records the decision so the bring-up below can be skipped.
+	# Resolve ifname early for decide_preserve/modem_already_connected.
 	ifname="$(if [ "$MATCH" ]; then for a in /sys/class/net/*; do readlink $a; done | grep "$MATCH"; fi | xargs -r basename)"
-	PRESERVE=$(uci -q get modem.modeminfo$CURRMODEM.preserve)
-	[ -z "$PRESERVE" ] && PRESERVE=1
-	PRESERVED=0
-	if [ "$PRESERVE" = "1" ] && [ -n "$ifname" ] && modem_already_connected "$ifname"; then
-		PRESERVED=1
-	fi
 
 	$ROOTER/sms/check_sms.sh $CURRMODEM &
 
@@ -608,106 +617,147 @@ if [ $SP -gt 0 ]; then
 		uci commit wizard
 	fi
 
+	# LED 2 = connecting/working. Set before gettype so the identity/probe
+	# window is visible; COMMD 2 does not need interface/profile data.
+	if [ -e $ROOTER/modem-led.sh ]; then
+		$ROOTER/modem-led.sh $CURRMODEM 2
+	fi
+
+	# Early preserve guess: skip first simlock only when modem is already
+	# connected. simlock must run before gettype for PIN unlock on locked
+	# SIMs, but get_profile must run before final decide_preserve so custom
+	# profiles can override preserve. Final decision is made after get_profile.
+	EARLY_PRESERVE=$(uci -q get profile.default.preserve)
+	[ -z "$EARLY_PRESERVE" ] && EARLY_PRESERVE=$(uci -q get modem.modeminfo$CURRMODEM.preserve)
+	[ -z "$EARLY_PRESERVE" ] && EARLY_PRESERVE=1
+	EARLY_PRESERVED=0
+	if [ "$EARLY_PRESERVE" = "1" ] && [ -n "$ifname" ] && modem_already_connected "$ifname"; then
+		EARLY_PRESERVED=1
+	fi
+	if [ "$EARLY_PRESERVED" != "1" ]; then
+		if [ -e $ROOTER/simlock.sh ]; then
+			$ROOTER/simlock.sh $CURRMODEM
+		fi
+	fi
+
+	log "Gathering modem details"
+	$ROOTER/common/gettype.sh $CURRMODEM
+
+	$ROOTER/connect/get_profile.sh $CURRMODEM
+	decide_preserve
+
+	# If early guess skipped simlock but final decision is not preserved
+	# (e.g. custom profile set preserve=0), run simlock now before bring-up.
+	if [ "$PRESERVED" != "1" ] && [ "$EARLY_PRESERVED" = "1" ]; then
+		if [ ! -e /tmp/simpinok$CURRMODEM ]; then
+			if [ -e $ROOTER/simlock.sh ]; then
+				$ROOTER/simlock.sh $CURRMODEM
+			fi
+		fi
+	fi
+
+	if [ "$PRESERVED" = "1" ]; then
+		log "Sim pin check not required"
+		rm -f /tmp/simpin$CURRMODEM
+		echo "1" > /tmp/simpinok$CURRMODEM
+	fi
+
 	# A preserved session skips the AT-side bring-up below. The preserve
-	# branch refreshes the band info itself instead.
+	# branch refreshes the band info itself instead. PRESERVED is decided
+	# after get_profile so custom/default profile preserve is effective.
 	if [ "$PRESERVED" != "1" ]; then
-	if [ -e $ROOTER/connect/preconnect.sh ]; then
-		$ROOTER/connect/preconnect.sh $CURRMODEM
-	fi
-
-	if [ $SP = 5 ]; then
-		clck=$(uci -q get custom.bandlock.cenable$CURRMODEM)
-		if [ "$clck" = "1" ]; then
-			ear=$(uci -q get custom.bandlock.earfcn$CURRMODEM)
-			pc=$(uci -q get custom.bandlock.pci$CURRMODEM)
-			ear1=$(uci -q get custom.bandlock.earfcn1$CURRMODEM)
-			pc1=$(uci -q get custom.bandlock.pci1$CURRMODEM)
-			ear2=$(uci -q get custom.bandlock.earfcn2$CURRMODEM)
-			pc2=$(uci -q get custom.bandlock.pci2$CURRMODEM)
-			ear3=$(uci -q get custom.bandlock.earfcn3$CURRMODEM)
-			pc3=$(uci -q get custom.bandlock.pci3$CURRMODEM)
-			cnt=1
-			earcnt=$ear","$pc
-			if [ "$ear1" != "0" -a $pc1 != "0" ]; then
-				earcnt=$earcnt","$ear1","$pc1
-				let cnt=cnt+1
-			fi
-			if [ "$ear2" != "0" -a $pc2 != "0" ]; then
-				earcnt=$earcnt","$ear2","$pc2
-				let cnt=cnt+1
-			fi
-			if [ "$ear3" != "0" -a $pc3 != "0" ]; then
-				earcnt=$earcnt","$ear3","$pc3
-				let cnt=cnt+1
-			fi
-			earcnt=$cnt","$earcnt
-			ATCMDD="at+qnwlock=\"common/4g\""
-			OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-			log "$OX"
-			if `echo $OX | grep "ERROR" 1>/dev/null 2>&1`
-			then
-				ATCMDD="at+qnwlock=\"common/lte\",2,$ear,$pc"
-			else
-				ATCMDD=$ATCMDD","$earcnt
-			fi
-			OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-			log "Cell Lock $OX"
-			sleep 10
+		if [ -e $ROOTER/connect/preconnect.sh ]; then
+			$ROOTER/connect/preconnect.sh $CURRMODEM
 		fi
-		$ROOTER/connect/bandmask $CURRMODEM 1
-		uci commit modem
-		if [ -e /usr/lib/rooter/connect/mhi2usb.sh ]; then
-			/usr/lib/rooter/connect/mhi2usb.sh $CURRMODEM
-		fi
-	fi
 
-
-	if [ $SP = 4 ]; then
-		if [ -e /etc/interwave ]; then
-			idP=$(uci -q get modem.modem$CURRMODEM.idP)
-			idPP=${idP:1:1}
-			if [ "$idPP" = "1" ]; then
-				ATC="AT+GTRAT=17"
-			else
-				ATC="AT+XACT=4,2"
+		if [ $SP = 5 ]; then
+			clck=$(uci -q get custom.bandlock.cenable$CURRMODEM)
+			if [ "$clck" = "1" ]; then
+				ear=$(uci -q get custom.bandlock.earfcn$CURRMODEM)
+				pc=$(uci -q get custom.bandlock.pci$CURRMODEM)
+				ear1=$(uci -q get custom.bandlock.earfcn1$CURRMODEM)
+				pc1=$(uci -q get custom.bandlock.pci1$CURRMODEM)
+				ear2=$(uci -q get custom.bandlock.earfcn2$CURRMODEM)
+				pc2=$(uci -q get custom.bandlock.pci2$CURRMODEM)
+				ear3=$(uci -q get custom.bandlock.earfcn3$CURRMODEM)
+				pc3=$(uci -q get custom.bandlock.pci3$CURRMODEM)
+				cnt=1
+				earcnt=$ear","$pc
+				if [ "$ear1" != "0" -a $pc1 != "0" ]; then
+					earcnt=$earcnt","$ear1","$pc1
+					let cnt=cnt+1
+				fi
+				if [ "$ear2" != "0" -a $pc2 != "0" ]; then
+					earcnt=$earcnt","$ear2","$pc2
+					let cnt=cnt+1
+				fi
+				if [ "$ear3" != "0" -a $pc3 != "0" ]; then
+					earcnt=$earcnt","$ear3","$pc3
+					let cnt=cnt+1
+				fi
+				earcnt=$cnt","$earcnt
+				ATCMDD="at+qnwlock=\"common/4g\""
+				OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
+				log "$OX"
+				if `echo $OX | grep "ERROR" 1>/dev/null 2>&1`
+				then
+					ATCMDD="at+qnwlock=\"common/lte\",2,$ear,$pc"
+				else
+					ATCMDD=$ATCMDD","$earcnt
+				fi
+				OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
+				log "Cell Lock $OX"
+				sleep 10
 			fi
-			OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATC")
+			$ROOTER/connect/bandmask $CURRMODEM 1
+			uci commit modem
+			if [ -e /usr/lib/rooter/connect/mhi2usb.sh ]; then
+				/usr/lib/rooter/connect/mhi2usb.sh $CURRMODEM
+			fi
 		fi
-		$ROOTER/connect/bandmask $CURRMODEM 2
-		uci commit modem
-	fi
-	if [ $SP = 8 -o  $SP = 9 ]; then
-		log "FM350 Unlock Command"
-		fcc_unlock
-		$ROOTER/connect/bandmask $CURRMODEM 2
-		uci commit modem
-	fi
+
+		if [ $SP = 4 ]; then
+			if [ -e /etc/interwave ]; then
+				idP=$(uci -q get modem.modem$CURRMODEM.idP)
+				idPP=${idP:1:1}
+				if [ "$idPP" = "1" ]; then
+					ATC="AT+GTRAT=17"
+				else
+					ATC="AT+XACT=4,2"
+				fi
+				OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATC")
+			fi
+			$ROOTER/connect/bandmask $CURRMODEM 2
+			uci commit modem
+		fi
+		if [ $SP = 8 -o  $SP = 9 ]; then
+			log "FM350 Unlock Command"
+			fcc_unlock
+			$ROOTER/connect/bandmask $CURRMODEM 2
+			uci commit modem
+		fi
 	# end of the AT-side bring-up skipped for a preserved session
 	fi
-	if [ -e $ROOTER/simlock.sh ]; then
-		$ROOTER/simlock.sh $CURRMODEM
-	fi
-	$ROOTER/common/gettype.sh $CURRMODEM
 fi
-	
-if [ -e $ROOTER/modem-led.sh ]; then
-	$ROOTER/modem-led.sh $CURRMODEM 2
-fi
-
 
 if [ -e /usr/lib/gps/gps.sh ]; then
 	/usr/lib/gps/gps.sh $CURRMODEM &
 fi
-	
-$ROOTER/connect/get_profile.sh $CURRMODEM
+
+if [ $SP -eq 0 ]; then
+	$ROOTER/connect/get_profile.sh $CURRMODEM
+fi
+
 detect=$(uci -q get modem.modeminfo$CURRMODEM.detect)
 if [ "$detect" = "1" ]; then
 	log "Stopped after detection"
 	exit 0
 fi
 if [ $SP -gt 0 ]; then
-	if [ -e $ROOTER/simlock.sh ]; then
-		$ROOTER/simlock.sh $CURRMODEM
+	if [ ! -e /tmp/simpinok$CURRMODEM ]; then
+		if [ -e $ROOTER/simlock.sh ]; then
+			$ROOTER/simlock.sh $CURRMODEM
+		fi
 	fi
 
 	if [ -e /tmp/simpin$CURRMODEM ]; then
@@ -788,10 +838,10 @@ uci commit modem
 # bring up the netifd interface and let conmon monitor it.
 #
 PRESERVE=$(uci -q get modem.modeminfo$CURRMODEM.preserve)
-[ -z "$PRESERVE" ] && PRESERVE=1
+[ -z "$PRESERVE" ] && PRESERVE=0
 if [ "$PRESERVE" = "1" ] && [ -n "$ifname" ]; then
 	if [ "$PRESERVED" = "1" ]; then
-		log "Preserving existing modem connection (no AT-command changes)"
+		log "Preserving existing modem connection"
 		rm -f /tmp/usbwait
 		# The AT-side bring-up is skipped for a preserved session, so the
 		# band info it normally refreshes is refreshed here instead, with the
@@ -918,6 +968,7 @@ if [ "$PRESERVE" = "1" ] && [ -n "$ifname" ]; then
 			$ROOTER/connect/retire_clat.sh "$INTER"
 		fi
 		log "Preserved connection setup complete"
+		log "Hostless connect script - Normal Exit"
 		exit 0
 	fi
 fi
@@ -1542,3 +1593,5 @@ else
 		/usr/sbin/mwan3 restart
 	fi
 fi
+
+log "Hostless connect script - Normal Exit"
