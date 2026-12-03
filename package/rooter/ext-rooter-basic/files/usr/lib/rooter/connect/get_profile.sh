@@ -21,9 +21,14 @@ ICCID=$(uci get modem.modem$CURRMODEM.iccid)
 
 TO=$(echo "$MANUF $MODEL" | grep "TIMEOUT")
 if [ ! -z "$TO" ]; then
-	sleep 10 && touch /etc/banner
-	reboot -f
-	exit 0
+	toaction=$(uci -q get profile.simmiss.toaction)
+	if [ "$toaction" = "1" ]; then
+		log "Modem $CURRMODEM reported TIMEOUT for model, rebooting"
+		sleep 10 && touch /etc/banner
+		reboot -f
+		exit 0
+	fi
+	log "Modem $CURRMODEM reported TIMEOUT for model, reboot suppressed (simmiss.toaction is not 1)"
 fi
 log "Modem $CURRMODEM is $MANUF $MODEL"
 
