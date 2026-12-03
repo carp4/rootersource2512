@@ -1129,210 +1129,127 @@ log "$SP"
 		uci commit modem
 		log "Setting Up Connection Data using $NAPN"
 		BRK=0
-		if [ -e /etc/world ]; then
-			if [ "$NAUTH" = "0" -a "$NUSER" = "NIL" -a "$NPASS" = "NIL" ]; then
-				ATCMDD="AT+CGAUTH=1,$NAUTH"
-				OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-				log "$OX"
-				ATCMDD="AT+CGAUTH=0,$NAUTH"
-				OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-				log "$OX"
-			else
-				ATCMDD="AT+CGAUTH=1,$NAUTH,\"$NUSER\",\"$NPASS\""
-				OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-				log "$OX"
-				ATCMDD="AT+CGAUTH=0,$NAUTH,\"$NUSER\",\"$NPASS\""
-				OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-				log "$OX"
+		IPVAR="IP"
+		ATCMDD="AT+CREG=0;+CGREG=0;+CEREG=0;+C5GREG=3;+CGEREP=2,1"
+		OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
+		ATCMDD="AT+CGPIAF=1,0,0,0"
+		OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
+		ATCMDD="AT+COPS=2;+COPS=3,0"
+		OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
+		ATCMDD="AT+CGDCONT=0,\"$IPVAR\",\"$NAPN\""
+		OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
+		ATCMDD="AT+EIAAPN=\"$NAPN\",0,\"$IPVAR\",\"$IPVAR\",$NAUTH,\"$NUSER\",\"$NPASS\""
+		OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
+		ATCMDD="AT+CGDCONT=1,\"$IPVAR\",\"$NAPN\""
+		OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
+		sleep 3
+		log "Checking Registration"
+		ATCMDD="AT+COPS=0"
+		OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
+		while [ true ]; do
+			ATCMDD="AT+CEREG?"
+			OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
+			cgev=$(echo "$OX" | grep -o "+CEREG: [0-9],[0-9]" )
+			cgev=$(echo "$cgev" | cut -d, -f2 )
+			if [ "$cgev" = "1" ]; then
+				log "Registered"
+				break;
 			fi
-			export SETAPN=$NAPN
-			BRK=1
-			ATCMDD="AT+CGPIAF=1,0,0,0;+CGDCONT=1"
+			log "Registering"
+			let cntr=$cntr+1
+			if [ "$cntr" -gt 2 ]; then
+				BRK=1
+				break
+			fi
+			sleep 5
+		done
+		if [ "${BRK:-0}" -eq 1 ]; then
+			log "Failed to Register"
+		else
+			log "Attach to packet domain"
+			ATCMDD="AT+CGATT=1"
 			OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-			log "$OX"
-			ATCMDD='AT+CGDCONT=1,"IP","'$NAPN'",,0,0,0,0,0,0,0'
-			OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-			chcklog "$OX"
-			log " "
-			log "Fibocom Connect : $OX"
-			log " "
-			ERROR="ERRORX"
+			ERROR="ERROR"
 			if `echo ${OX} | grep "${ERROR}" 1>/dev/null 2>&1`
 			then
-				$ROOTER/signal/status.sh $CURRMODEM "$MAN $MOD" "Failed to Connect : Retrying"
-				log "Failed to Connect"
+				log "Failed to attach to packet domain"
 			else
-				BRK=0
-				ATCMDD="AT+CGACT=0"
-				OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-				log "$OX"
-				ATCMDD="AT+CGPADDR=0"
-				OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-				log "$OX"
+				log "Activate PDP context"
 				cntr=0
 				while [ true ]; do
 					ATCMDD="AT+CGACT=1,1"
 					OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-					log "$OX"
 					cgev=$(echo "$OX" | grep "+CGEV")
 					if [ ! -z "$cgev" ]; then
 						break;
 					fi
+					log "Activating"
 					let cntr=$cntr+1
-					if [ "$cntr" -gt 1 ]; then
+					if [ "$cntr" -gt 2 ]; then
+						BRK=1
 						break
 					fi
 					sleep 5
-				done
-				
-				ATCMDD="AT+CGPADDR=1"
-				OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-				log "$OX"
-				OX=$(echo "$OX" | grep "^+CGPADDR: 1," | cut -d'"' -f2)
-				ip4=$(echo $OX | cut -d, -f1 | grep "\.")
-				ip6=$(echo $OX | cut -d, -f2 | grep ":")
-				log "IP address(es) obtained: $ip4 $ip6"
-				if [ -z "$ip4" ]; then
-					BRK=1
-					log "No IP Address"
+				done	
+				if [ "$BRK" -eq 1 ]; then
+					log "Failed to activate PDP context with $NAPN"
 				else
-					check_ip
-					gtw=$(echo "$ip4" | cut -d. -f1)"."$(echo "$ip4" | cut -d. -f2)"."$(echo "$ip4" | cut -d. -f3)".1"
-					uci set network.wan$INTER.proto='static'
-					uci set network.wan$INTER.ipaddr="$ip4"
-					uci set network.wan$INTER.netmask='255.255.255.0'
-					uci set network.wan$INTER.gateway="$gtw"
-					uci set network.wan$INTER.dns="1.1.1.1"
-					uci set network.wan$INTER.peerdns=0
-					set_dns
-					uci commit network
-					ifup wan$INTER
-					rm -f /tmp/usbwait
-				fi
-			fi
-		else
-			IPVAR="IP"
-			ATCMDD="AT+CREG=0;+CGREG=0;+CEREG=0;+C5GREG=3;+CGEREP=2,1"
-			OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-			ATCMDD="AT+CGPIAF=1,0,0,0"
-			OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-			ATCMDD="AT+COPS=2;+COPS=3,0"
-			OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-			ATCMDD="AT+CGDCONT=0,\"$IPVAR\",\"$NAPN\""
-			OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-			ATCMDD="AT+EIAAPN=\"$NAPN\",0,\"$IPVAR\",\"$IPVAR\",$NAUTH,\"$NUSER\",\"$NPASS\""
-			OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-			ATCMDD="AT+CGDCONT=1,\"$IPVAR\",\"$NAPN\""
-			OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-			sleep 3
-			log "Checking Registration"
-			ATCMDD="AT+COPS=0"
-			OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-			while [ true ]; do
-				ATCMDD="AT+CEREG?"
-				OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-				cgev=$(echo "$OX" | grep -o "+CEREG: [0-9],[0-9]" )
-				cgev=$(echo "$cgev" | cut -d, -f2 )
-				if [ "$cgev" = "1" ]; then
-					log "Registered"
-					break;
-				fi
-				log "Registering"
-				let cntr=$cntr+1
-				if [ "$cntr" -gt 2 ]; then
-					BRK=1
-					break
-				fi
-				sleep 5
-			done
-			if [ "${BRK:-0}" -eq 1 ]; then
-				log "Failed to Register"
-			else
-				log "Attach to packet domain"
-				ATCMDD="AT+CGATT=1"
-				OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-				ERROR="ERROR"
-				if `echo ${OX} | grep "${ERROR}" 1>/dev/null 2>&1`
-				then
-					log "Failed to attach to packet domain"
-				else
-					log "Activate PDP context"
-					cntr=0
-					while [ true ]; do
-						ATCMDD="AT+CGACT=1,1"
-						OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-						cgev=$(echo "$OX" | grep "+CGEV")
-						if [ ! -z "$cgev" ]; then
-							break;
-						fi
-						log "Activating"
-						let cntr=$cntr+1
-						if [ "$cntr" -gt 2 ]; then
-							BRK=1
-							break
-						fi
-						sleep 5
-					done	
-					if [ "$BRK" -eq 1 ]; then
-						log "Failed to activate PDP context with $NAPN"
+					log "PDP context activated"
+					ATCMDD="AT+CGPADDR=1"
+					OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
+					log "$OX"
+					URCvalue=$(echo $OX | sed -e 's/"//g')
+					IPaddress1=$(echo $URCvalue | awk -F ',' '{print $2}')
+					IPaddress2=$(echo $URCvalue | awk -F ',' '{print $3}')
+					if [ -z "$IPaddress1" ]; then
+						BRK=1
+						log "No IP Address"
 					else
-						log "PDP context activated"
-						ATCMDD="AT+CGPADDR=1"
-						OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-						log "$OX"
-						URCvalue=$(echo $OX | sed -e 's/"//g')
-						IPaddress1=$(echo $URCvalue | awk -F ',' '{print $2}')
-						IPaddress2=$(echo $URCvalue | awk -F ',' '{print $3}')
-						if [ -z "$IPaddress1" ]; then
-							BRK=1
-							log "No IP Address"
-						else
-							if [ $(IPversion $IPaddress1) = 'IPv4' ]; then
-								v4address=$IPaddress1
-								v4netmask=$(subnet_calc $v4address)
-								v4gateway=$(echo $v4netmask | awk -F ' ' '{print $2}')
-								v4netmask=$(echo $v4netmask | awk -F ' ' '{print $1}')
-								log "IPv4 address : $v4address"
-								log "IPv4 gateway : $v4gateway"
-								ATCMDD="AT+CGCONTRDP=1"
-								OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-								URCvalue=$(echo $OX | sed -e 's/"//g')
-								dns1=$(echo $URCvalue | awk -F ',' '{print $6}')
-								# +CGCONTRDP field 4 is "<addr>.<mask>" (TS 27.007
-								# 10.1.24) or "<addr>/<prefix>" on some vendors.
-								# Keep /24 when the modem does not report a usable mask.
-								v4mask=""
-								v4addr_mask=$(echo $URCvalue | awk -F ',' '{print $4}')
-								case "$v4addr_mask" in
-								*/*)
-									v4mask=$(prefix_to_mask "${v4addr_mask##*/}")
-									case "${v4addr_mask%%/*}" in
-									*[!0-9.]*|'') v4mask="" ;;
-									esac
-									;;
-								*.*.*.*.*)
-									v4mask=$(echo "$v4addr_mask" | cut -d. -f5-8)
-									;;
+						if [ $(IPversion $IPaddress1) = 'IPv4' ]; then
+							v4address=$IPaddress1
+							v4netmask=$(subnet_calc $v4address)
+							v4gateway=$(echo $v4netmask | awk -F ' ' '{print $2}')
+							v4netmask=$(echo $v4netmask | awk -F ' ' '{print $1}')
+							log "IPv4 address : $v4address"
+							log "IPv4 gateway : $v4gateway"
+							ATCMDD="AT+CGCONTRDP=1"
+							OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
+							URCvalue=$(echo $OX | sed -e 's/"//g')
+							dns1=$(echo $URCvalue | awk -F ',' '{print $6}')
+							# +CGCONTRDP field 4 is "<addr>.<mask>" (TS 27.007
+							# 10.1.24) or "<addr>/<prefix>" on some vendors.
+							# Keep /24 when the modem does not report a usable mask.
+							v4mask=""
+							v4addr_mask=$(echo $URCvalue | awk -F ',' '{print $4}')
+							case "$v4addr_mask" in
+							*/*)
+								v4mask=$(prefix_to_mask "${v4addr_mask##*/}")
+								case "${v4addr_mask%%/*}" in
+								*[!0-9.]*|'') v4mask="" ;;
 								esac
-								if [ -n "$v4mask" ]; then
-									echo "$v4mask" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' || v4mask=""
-								fi
-								[ -z "$v4mask" ] && v4mask="255.255.255.0"
-								log "IPv4 netmask : $v4mask"
-								log "DNS : $dns1"
-								uci set network.wan$INTER.proto='static'
-								uci set network.wan$INTER.ipaddr="$v4address"
-								uci set network.wan$INTER.netmask="$v4mask"
-								uci set network.wan$INTER.gateway="$v4gateway"
-								uci set network.wan$INTER.dns="$dns1"
-								uci set network.wan$INTER.peerdns=0
-								set_dns
-								uci commit network
-								ifup wan$INTER
-							else
-								BRK=1
-								log "No IPV4 Address"
+								;;
+							*.*.*.*.*)
+								v4mask=$(echo "$v4addr_mask" | cut -d. -f5-8)
+								;;
+							esac
+							if [ -n "$v4mask" ]; then
+								echo "$v4mask" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' || v4mask=""
 							fi
+							[ -z "$v4mask" ] && v4mask="255.255.255.0"
+							log "IPv4 netmask : $v4mask"
+							log "DNS : $dns1"
+							uci set network.wan$INTER.proto='static'
+							uci set network.wan$INTER.ipaddr="$v4address"
+							uci set network.wan$INTER.netmask="$v4mask"
+							uci set network.wan$INTER.gateway="$v4gateway"
+							uci set network.wan$INTER.dns="$dns1"
+							uci set network.wan$INTER.peerdns=0
+							set_dns
+							uci commit network
+							ifup wan$INTER
+						else
+							BRK=1
+							log "No IPV4 Address"
 						fi
 					fi
 				fi
