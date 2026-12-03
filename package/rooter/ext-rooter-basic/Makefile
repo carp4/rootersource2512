@@ -77,7 +77,7 @@ PKG_VERSION:=4.500
 # r20: Custom profile Protocol Type offered the value "IPv6" while the
 #     Default tab, ext-selectisp and every consumer match "IPV6", so
 #     selecting IPv6 in a Custom profile silently fell through to IPV4V6.
-PKG_RELEASE:=22
+PKG_RELEASE:=23
 
 PKG_MAINTAINER:=Created by DM/makefile by Cobia@whirlpool
 include $(INCLUDE_DIR)/package.mk

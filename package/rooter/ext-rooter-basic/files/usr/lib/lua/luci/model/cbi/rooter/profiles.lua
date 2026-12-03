@@ -20,6 +20,8 @@ m.on_after_commit = function(self)
 	end
 end
 
+m:section(SimpleSection).template = "rooter/profile"
+
 if profsave == "1" then
 	if fs.stat("/usr/lib/country/mccdata") then
 		m:section(SimpleSection).template = "rooter/country"
@@ -53,6 +55,7 @@ if profsave == "1" then
 		aenabled:value("1", translate("No"))
 		aenabled.default=0
 	end
+end
 
 	ds = m:section(TypedSection, "simpin", translate("Default SIM Pin"), translate("Used if no SIM Pin value in Profile"))
 	ds.anonymous = true
@@ -60,7 +63,6 @@ if profsave == "1" then
 	ms = ds:option(Value, "pin", translate("PIN :")); 
 	ms.rmempty = true;
 	ms.default = ""
-end
 
 ds1 = m:section(TypedSection, "simmiss", translate("Missing SIM"), translate("Action to take if SIM is missing"))
 ds1.anonymous = true
@@ -102,6 +104,7 @@ ma.default = ""
 tt = di:taboption(this_tab, ListValue, "ttl", translate("Custom TTL Value :"))
 tt:value("0", translate("Use Current Value"))
 tt:value("1", translate("No TTL Value"))
+tt:value("2", translate("Custom Value"))
 tt:value("63", "TTL 63")
 tt:value("64", "TTL 64")
 tt:value("65", "TTL 65")
@@ -109,8 +112,35 @@ tt:value("66", "TTL 66")
 tt:value("67", "TTL 67")
 tt:value("88", "TTL 88")
 tt:value("117", "TTL 117")
+tt:value("128", "TTL 128")
 tt:value("TTL-INC 1", "TTL-INC 1")
 tt.default = "0"
+
+ttc = di:taboption(this_tab, Value, "cttl", translate("TTL Custom Value :")); 
+ttc.optional=false; 
+ttc.rmempty = true;
+ttc.default = "65"
+ttc:depends("ttl", "2")
+
+tth = di:taboption(this_tab, ListValue, "hl", translate("Custom IPv6 HL Value :"))
+tth:value("0", translate("Use TTL Value"))
+tth:value("1", translate("No HL Value"))
+tth:value("2", translate("Custom Value"))
+tth:value("63", "HL 63")
+tth:value("64", "HL 64")
+tth:value("65", "HL 65")
+tth:value("66", "HL 66")
+tth:value("67", "HL 67")
+tth:value("88", "HL 88")
+tth:value("117", "HL 117")
+tth:value("128", "HL 128")
+tth.default = "0"
+
+ttch = di:taboption(this_tab, Value, "chl", translate("HL Custom Value :")); 
+ttch.optional=false; 
+ttch.rmempty = true;
+ttch.default = "65"
+ttch:depends("hl", "2")
 
 tnl = di:taboption(this_tab, ListValue, "ttloption", translate("TTL Settings"));
 tnl:value("0", translate("POSTROUTING and PREROUTING (Default)"))
@@ -192,6 +222,11 @@ mf1 = di:taboption(this_taba, ListValue, "watchdog", translate("Disable Connecti
 mf1:value("0", translate("No"))
 mf1:value("1", translate("Yes"))
 mf1.default=0
+		
+mf2 = di:taboption(this_taba, ListValue, "detect", translate("Stop after Detection :"));
+mf2:value("0", translate("No"))
+mf2:value("1", translate("Yes"))
+mf2.default=0
 		
 mf = di:taboption(this_taba, ListValue, "ppp", translate("Force Modem to PPP Protocol :"));
 mf:value("0", translate("No"))
@@ -322,6 +357,9 @@ timeout:value("7", translate("7 seconds"))
 timeout:value("8", translate("8 seconds"))
 timeout:value("9", translate("9 seconds"))
 timeout:value("10", translate("10 seconds"))
+timeout:value("15", translate("15 seconds"))
+timeout:value("20", translate("20 seconds"))
+timeout:value("25", translate("25 seconds"))
 timeout:depends("alive", "1")
 timeout:depends("alive", "2")
 timeout:depends("alive", "3")
@@ -382,6 +420,69 @@ cb2:depends("alive", "4")
 cb2.optional=false;
 cb2.default="8.8.8.8"
 
+
+if profsave == "0" then
+	if (multilock == "0") or (multilock == "1" and rootlock == "1") then
+		this_tab = "bwidth"
+		bwday = di:taboption(this_tab, ListValue, "bwday", translate("Day to Send Report"),
+			translate("Day of month to send report for this Profile."))
+		bwday.default = "0"
+		bwday:value("0", translate("Disabled"))
+		bwday:value("1", translate("1st"))
+		bwday:value("2", translate("2nd"))
+		bwday:value("3", translate("3rd"))
+		bwday:value("4", translate("4th"))
+		bwday:value("5", translate("5th"))
+		bwday:value("6", translate("6th"))
+		bwday:value("7", translate("7th"))
+		bwday:value("8", translate("8th"))
+		bwday:value("9", translate("9th"))
+		bwday:value("10", translate("10th"))
+		bwday:value("11", translate("11th"))
+		bwday:value("12", translate("12th"))
+		bwday:value("13", translate("13th"))
+		bwday:value("14", translate("14th"))
+		bwday:value("15", translate("15th"))
+		bwday:value("16", translate("16th"))
+		bwday:value("17", translate("17th"))
+		bwday:value("18", translate("18th"))
+		bwday:value("19", translate("19th"))
+		bwday:value("20", translate("20th"))
+		bwday:value("21", translate("21th"))
+		bwday:value("22", translate("22th"))
+		bwday:value("23", translate("23th"))
+		bwday:value("24", translate("24th"))
+		bwday:value("25", translate("25th"))
+		bwday:value("26", translate("26th"))
+		bwday:value("27", translate("27th"))
+		bwday:value("28", translate("28th"))
+
+		phone = di:taboption(this_tab, Value, "phone", translate("Phone Number"), translate("Phone Number to send Text Message"))
+		phone.default = "12223334444"
+		
+		bwdelay = di:taboption(this_tab, ListValue, "bwdelay", translate("Delay before Sending"),
+			translate("Hours after Midnight before sending text"))
+		bwdelay:value("0", translate("No Delay"))
+		bwdelay:value("1", translate("1 hour"))
+		bwdelay:value("2", translate("2 hour"))
+		bwdelay:value("3", translate("3 hour"))
+		bwdelay:value("4", translate("4 hour"))
+		bwdelay:value("5", translate("5 hour"))
+		bwdelay:value("6", translate("6 hour"))
+		bwdelay:value("7", translate("7 hour"))
+		bwdelay:value("8", translate("8 hour"))
+		bwdelay:value("9", translate("9 hour"))
+		bwdelay:value("10", translate("10 hour"))
+		bwdelay:value("11", translate("11 hour"))
+		bwdelay:value("12", translate("12 hour"))
+	end
+end
+
+	dd = m:section(TypedSection, "disable", translate("Disable Custom Profiles"), translate("Disable the use of Custom profiles. All modems will use the Default Profile"))
+	dd.anonymous = true
+	enabled = dd:option(Flag, "enabled", translate("Disabled"))
+	enabled.default="0"
+	enabled.optional=false;
 
 --
 -- Custom profile
