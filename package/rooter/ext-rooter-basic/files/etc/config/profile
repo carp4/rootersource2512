@@ -40,5 +40,5 @@ config simpin 'simpin'
 
 config simmiss 'simmiss'
 	option action '0'
-	option toaction '1'
+	option toaction '0'
 
