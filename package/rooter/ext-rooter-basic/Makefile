@@ -74,7 +74,10 @@ PKG_VERSION:=4.500
 #     up hung the connect script forever; both now give up after 60s and log.
 #     check_ip() also dropped a dead nat46 assignment -- nothing in this script
 #     reads it (qmi.sh, mbim.sh and create_connect.sh have their own live ones).
-PKG_RELEASE:=19
+# r20: Custom profile Protocol Type offered the value "IPv6" while the
+#     Default tab, ext-selectisp and every consumer match "IPV6", so
+#     selecting IPv6 in a Custom profile silently fell through to IPV4V6.
+PKG_RELEASE:=20
 
 PKG_MAINTAINER:=Created by DM/makefile by Cobia@whirlpool
 include $(INCLUDE_DIR)/package.mk
