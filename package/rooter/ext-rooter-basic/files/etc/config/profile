@@ -31,8 +31,8 @@ config default 'default'
 	option packetsize '56'
 	option down '3'
 	option up '3'
-	list trackip 'ipv6.google.com'
-	list trackip 'google.com'
+	list trackip '8.8.8.8'
+	list trackip '2001:4860:4860::8888'
 
 config disable 'disable'
 

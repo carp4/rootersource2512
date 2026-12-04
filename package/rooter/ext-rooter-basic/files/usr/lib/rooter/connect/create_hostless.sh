@@ -315,9 +315,34 @@ classify_pdp_token() {
 	return 0
 }
 
+# Run one AT read and say explicitly whether it ran. gcom-locked exits 1
+# without touching the modem when /tmp/lockgcom<N> cannot be taken, and then
+# prints nothing. An empty reply therefore means "unknown", not "no address":
+# callers must be able to tell the two apart.
+at_read() {
+	_arcnt=0
+	while [ "$_arcnt" -lt 3 ]; do
+		OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$1")
+		_arc=$?
+		if [ "$_arc" -eq 0 ] && [ -n "$OX" ]; then
+			AT_READ_FAILED=0
+			return 0
+		fi
+		_arcnt=$((_arcnt+1))
+		[ "$_arcnt" -lt 3 ] && sleep 5
+	done
+	log "AT read unavailable (rc=$_arc): $1"
+	OX=""
+	AT_READ_FAILED=1
+	return 1
+}
+
 get_ip() {
-	ATCMDD="AT+CGPIAF=1,1,1,0;+CGPADDR"
-	OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
+	ip4=""
+	ip6=""
+	if ! at_read "AT+CGPIAF=1,1,1,0;+CGPADDR"; then
+		return 0
+	fi
 	OX=$(echo "$OX" | grep "^+CGPADDR: $CID,")
 	first=$(echo "$OX" | cut -d, -f2 | tr -d \")
 	is6=$(echo "$first" | grep ":")
@@ -333,6 +358,12 @@ get_ip() {
 			ip6=$sec
 		fi
 	fi
+	# 0.0.0.0 and the all-zero IPv6 are "no address", not addresses: leave
+	# them empty so the QMAP fallback and the CLAT gate both apply to them.
+	[ "$ip4" = "0.0.0.0" ] && ip4=""
+	case "$ip6" in
+		""|0000:0000:0000:0000:0000:0000:0000:0000|0:0:0:0:0:0:0:0) ip6="" ;;
+	esac
 	log "IP address(es) obtained: $ip4 $ip6"
 }
 
@@ -470,6 +501,32 @@ addclat() {
 		uci commit mwan3
 		/usr/sbin/mwan3 restart
 	fi
+
+	# Registering the dynamic interface is not the same as getting a usable
+	# CLAT: 464xlat can still fail on prefix derivation or a tunlink race.
+	# Wait for the device and its 192.0.0.1/32 and return a real result, so a
+	# failed CLAT cannot end the connect with "Normal Exit" (#21).
+	cnt=0
+	clatdev=""
+	while [ "$cnt" -lt 10 ]; do
+		# The interface is CLAT<n>; the v4 address lives on the 464-CLAT<n>
+		# netdev created by proto_464xlat_setup. Check both namings.
+		for d in "464-CLAT$INTER" "464-clat$INTER" "CLAT$INTER" "clat$INTER"; do
+			if ip -o -4 addr show dev "$d" 2>/dev/null | grep -q "inet 192\.0\.0\.1/32"; then
+				clatdev="$d"
+				break
+			fi
+		done
+		[ -n "$clatdev" ] && break
+		cnt=$((cnt+1))
+		sleep 1
+	done
+	if [ -z "$clatdev" ]; then
+		log "CLAT$INTER did not come up after 10s"
+		return 1
+	fi
+	log "CLAT$INTER is up ($clatdev, 192.0.0.1/32)"
+	return 0
 }
 
 fcc_unlock() {
@@ -853,10 +910,10 @@ if [ "$PRESERVE" = "1" ] && [ -n "$ifname" ]; then
 		uci commit modem
 		# ROOter-side post-connect steps run in the SAME order as the normal
 		# path (handlettl right after the ECM port is mapped): TTL/HL + CAKE
-		# are applied before connection status is flagged. The separate
-		# chkconn watchdog logs 'Normal Exit' as soon as connected=1 is set,
-		# which is BEFORE this branch finishes its mwan3 restart and PDP/CLAT
-		# work; that line is not an end-of-script marker.
+		# are applied before connection status is flagged. connected=1 is
+		# published at the end of this branch, after the mwan3 restart and the
+		# PDP/CLAT decision, so the watchdog's 'Normal Exit' cannot precede
+		# them (#21).
 		# AT-side machinery is never replicated here - the modem already owns
 		# the session.
 		hostless=$(uci -q get modem.modeminfo$CURRMODEM.hostless)
@@ -865,7 +922,18 @@ if [ "$PRESERVE" = "1" ] && [ -n "$ifname" ]; then
 			$ROOTER/connect/quic_bypass.sh $CURRMODEM
 		fi
 		ifup wan$INTER
-		while `ifstatus wan$INTER | grep -q '"up": false\|"pending": true'`; do
+		# Same bounded wait as addclat(): a positive "up": true with a
+		# deadline, so a modem that never answers DHCP ends the connect
+		# instead of stalling until chkconn1's 300s cap.
+		wcnt=0
+		while ! ifstatus wan$INTER 2>/dev/null | grep -q '"up": true'; do
+			wcnt=$((wcnt+1))
+			if [ "$wcnt" -ge 60 ]; then
+				log "wan$INTER did not come up after 60s - no DHCP lease on ${ifname:-wan$INTER}"
+				uci set modem.modem$CURRMODEM.connected=0
+				uci commit modem
+				exit 0
+			fi
 			sleep 1
 		done
 		# IPv6 helper for the preserved connection, mirroring the normal-path
@@ -881,20 +949,11 @@ if [ "$PRESERVE" = "1" ] && [ -n "$ifname" ]; then
 		uci set modem.modem$CURRMODEM.ip=$wan_ip
 		uci commit modem
 		$ROOTER/log/logger "HostlessModem #$CURRMODEM preserved (already connected) with IP $wan_ip"
-		if [ -e $ROOTER/modem-led.sh ]; then
-			$ROOTER/modem-led.sh $CURRMODEM 3
-		fi
 		PROT=5
 		ln -s $ROOTER/signal/modemsignal.sh $ROOTER_LINK/getsignal$CURRMODEM
 		$ROOTER_LINK/getsignal$CURRMODEM $CURRMODEM $PROT &
 		ln -s $ROOTER/connect/conmon.sh $ROOTER_LINK/con_monitor$CURRMODEM
 		$ROOTER_LINK/con_monitor$CURRMODEM $CURRMODEM &
-		# Connection status is flagged only AFTER the ROOter-side post-connect
-		# steps (mirroring the normal path), so the watchdog's 'Normal Exit'
-		# lands after TTL/HL/PostConnect/TimeZone logs but before the mwan3
-		# restart and PDP/CLAT decision below.
-		uci set modem.modem$CURRMODEM.connected=1
-		uci commit modem
 		if [ $SP -gt 0 ]; then
 			if [ -e $ROOTER/connect/postconnect.sh ]; then
 				$ROOTER/connect/postconnect.sh $CURRMODEM
@@ -915,8 +974,10 @@ if [ "$PRESERVE" = "1" ] && [ -n "$ifname" ]; then
 		PC6=""
 		log "Checking preserved PDP addresses for CLAT decision"
 		if [ -n "$CPORT" ]; then
-			ATCMDD="AT+CGPADDR"
-			OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
+			if ! at_read "AT+CGPADDR"; then
+				log "Preserved PDP address read unavailable (AT busy) - leaving to watchdog"
+				exit 0
+			fi
 			OX=$(echo "$OX" | grep "^+CGPADDR: $CID,")
 			for ADDR in $(echo "$OX" | cut -d, -f2- | tr -d '"' | tr ',' ' '); do
 				KIND=$(classify_pdp_token "$ADDR")
@@ -928,12 +989,15 @@ if [ "$PRESERVE" = "1" ] && [ -n "$ifname" ]; then
 			log "Preserved PDP address(es): $PC4 $PC6"
 
 			# Some modems do not answer CGPADDR for the active CID. Fall back
-			# to the read-only 3GPP CGCONTRDP query before deciding. It is a
-			# capability-gated attempt: failure is non-fatal and leaves
-			# PC4/PC6 empty so the existing leave branch runs.
+			# to the read-only 3GPP CGCONTRDP query before deciding. A skipped
+			# read is not an empty PDP: it ends the connect instead of deciding
+			# a CLAT action from unknown data.
 			if [ -z "$PC4" ] && [ -z "$PC6" ]; then
-				ATCMDD="AT+CGCONTRDP=$CID"
-				CX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
+				if ! at_read "AT+CGCONTRDP=$CID"; then
+					log "Preserved PDP address read unavailable (AT busy) - leaving to watchdog"
+					exit 0
+				fi
+				CX="$OX"
 				CX=$(echo "$CX" | grep "^+CGCONTRDP: $CID,")
 				for ADDR in $(echo "$CX" | cut -d, -f3 | tr -d '"' | tr '/+^;' '    '); do
 					KIND=$(classify_pdp_token "$ADDR")
@@ -944,6 +1008,13 @@ if [ "$PRESERVE" = "1" ] && [ -n "$ifname" ]; then
 				done
 				log "Preserved PDP address(es) via CGCONTRDP: $PC4 $PC6"
 			fi
+			# 0.0.0.0 and the all-zero IPv6 are "no address", not addresses.
+			# Left as text they count as a usable IPv4 and retire the CLAT on
+			# an IPv6-only PDP, which leaves IPv4 dark (#21).
+			[ "$PC4" = "0.0.0.0" ] && PC4=""
+			case "$PC6" in
+				""|0000:0000:0000:0000:0000:0000:0000:0000|0:0:0:0:0:0:0:0) PC6="" ;;
+			esac
 		fi
 		# A valid IPv4 means dual-stack or IPv4-only and always retires CLAT,
 		# with or without IPv6. Only a global-unicast IPv6 with no IPv4 gets a
@@ -961,11 +1032,33 @@ if [ "$PRESERVE" = "1" ] && [ -n "$ifname" ]; then
 		fi
 		log "Preserved PDP CLAT decision: $CLAT_ACTION (ipv4='$PC4' ipv6='$PC6')"
 		if [ "$CLAT_ACTION" = "add" ]; then
-			addclat
+			if ! addclat; then
+				log "Preserved IPv6-only PDP: CLAT did not come up - restarting"
+				echo 'MONSTAT="DOWN (no CLAT)"' > /tmp/monstat$CURRMODEM
+				uci set modem.modem$CURRMODEM.connected=0
+				uci commit modem
+				( sleep 10; $ROOTER/luci/restart.sh $CURRMODEM 11 ) &
+				exit 0
+			fi
+			if ! $ROOTER/connect/datacheck.sh $CURRMODEM --any --tries 3 --timeout 3 --quiet; then
+				log "Preserved IPv6-only PDP: no data path after CLAT - restarting"
+				echo 'MONSTAT="DOWN (no data path)"' > /tmp/monstat$CURRMODEM
+				uci set modem.modem$CURRMODEM.connected=0
+				uci commit modem
+				( sleep 10; $ROOTER/luci/restart.sh $CURRMODEM 11 ) &
+				exit 0
+			fi
 		elif [ "$CLAT_ACTION" = "retire" ]; then
 			# Never leave a CLAT up unless this is a global-v6-only PDP.
 			log "Retiring CLAT$INTER (usable IPv4 present in PDP)"
 			$ROOTER/connect/retire_clat.sh "$INTER"
+		fi
+		# Publish connected only once the PDP/CLAT decision above is settled:
+		# chkconn1 stops counting at connected=1 and must not do so early.
+		uci set modem.modem$CURRMODEM.connected=1
+		uci commit modem
+		if [ -e $ROOTER/modem-led.sh ]; then
+			$ROOTER/modem-led.sh $CURRMODEM 3
 		fi
 		log "Preserved connection setup complete"
 		log "Hostless connect script - Normal Exit"
@@ -1120,6 +1213,10 @@ log "$SP"
 			else
 				BRK=0
 				get_ip
+				if [ "$AT_READ_FAILED" = "1" ]; then
+					log "PDP address read unavailable (AT busy) - leaving to watchdog"
+					exit 0
+				fi
 			fi
 		done
 	fi
@@ -1305,30 +1402,43 @@ log "$SP"
 		OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
 		BRK=0
 		get_ip
-		if [ -z "$ip4" -o "$ip4" = "0.0.0.0" ]; then
-			if [ -z "$ip6" -o "$ip6" = "0000:0000:0000:0000:0000:0000:0000:0000" ]; then
-				ATCMDD="AT+QMAP=\"WWAN\""
-				OX=$($ROOTER/gcom/gcom-locked "/dev/ttyUSB$CPORT" "run-at.gcom" "$CURRMODEM" "$ATCMDD")
-				echo "$OX" > /tmp/wwanox
-				while IFS= read -r line; do
-					qm=$(echo "$line" | grep "IPV4")
-					if [ ! -z "$qm" ]; then
-						ip4=$(echo $line | cut -d, -f5 | tr -d '"' )
-					fi
-					qm=$(echo "$line" | grep "IPV6")
-					if [ ! -z "$qm" ]; then
-						ip6=$(echo $line | cut -d, -f5 | tr -d '"' )
-					fi
-				done < /tmp/wwanox
-				rm -f /tmp/wwanox
-				log "WWAN IP : $ip4 $ip6"
-				if [ -z "$ip4" -o "$ip4" = "0.0.0.0" ]; then
-					if [ -z "$ip6" -o "$ip6" = "0000:0000:0000:0000:0000:0000:0000:0000" -o "$ip6" = "0:0:0:0:0:0:0:0" ]; then
-						BRK=1
-						log "No IP Address"
-					fi
+		if [ "$AT_READ_FAILED" = "1" ]; then
+			log "PDP address read unavailable (AT busy) - leaving to watchdog"
+			exit 0
+		fi
+		# AT+QMAP is only useful when IPv4 is expected but CGPADDR omitted or
+		# zeroed it; on an IPv6-only profile there is no v4 to find.
+		if [ -z "$ip4" ]; then
+			case "$IPVAR" in
+			IP|IPV4V6)
+				if at_read "AT+QMAP=\"WWAN\""; then
+					echo "$OX" > /tmp/wwanox
+					while IFS= read -r line; do
+						qm=$(echo "$line" | grep "IPV4")
+						if [ ! -z "$qm" ]; then
+							ip4=$(echo $line | cut -d, -f5 | tr -d '"' )
+						fi
+						qm=$(echo "$line" | grep "IPV6")
+						if [ ! -z "$qm" ]; then
+							ip6=$(echo $line | cut -d, -f5 | tr -d '"' )
+						fi
+					done < /tmp/wwanox
+					rm -f /tmp/wwanox
+					[ "$ip4" = "0.0.0.0" ] && ip4=""
+					case "$ip6" in
+						""|0000:0000:0000:0000:0000:0000:0000:0000|0:0:0:0:0:0:0:0) ip6="" ;;
+					esac
+					log "WWAN IP : $ip4 $ip6"
+				else
+					log "PDP address read unavailable (AT busy) - leaving to watchdog"
+					exit 0
 				fi
-			fi
+				;;
+			esac
+		fi
+		if [ -z "$ip4" -a -z "$ip6" ]; then
+			BRK=1
+			log "No IP Address"
 		fi
 		if [ "$BRK" = 0 ]; then
 			if [ -n "$ip6" ]; then
@@ -1379,6 +1489,10 @@ log "$SP"
 			else
 				BRK=0
 				get_ip
+				if [ "$AT_READ_FAILED" = "1" ]; then
+					log "PDP address read unavailable (AT busy) - leaving to watchdog"
+					exit 0
+				fi
 				if [ -n "$ip6" ]; then
 					check_ip
 					if [ "$v6cap" -gt 0 ]; then
@@ -1406,7 +1520,18 @@ fi
 rm -f /tmp/usbwait
 
 ifup wan$INTER
-while `ifstatus wan$INTER | grep -q '"up": false\|"pending": true'`; do
+# Same bounded wait as addclat(). Wait for a positive "up": true, because
+# waiting for the absence of "down"/"pending" has no failure exit when the
+# modem's DHCP server never answers, and treats an unreadable ifstatus as up.
+wcnt=0
+while ! ifstatus wan$INTER 2>/dev/null | grep -q '"up": true'; do
+	wcnt=$((wcnt+1))
+	if [ "$wcnt" -ge 60 ]; then
+		log "wan$INTER did not come up after 60s - no DHCP lease on ${ifname:-wan$INTER}"
+		uci set modem.modem$CURRMODEM.connected=0
+		uci commit modem
+		exit 0
+	fi
 	sleep 1
 done
 wan_ip=$(expr "`ifstatus wan$INTER | grep '"nexthop":'`" : '.*"nexthop": "\(.*\)"')
@@ -1415,12 +1540,6 @@ if [ $? -ne 0 ] ; then
 fi
 uci set modem.modem$CURRMODEM.ip=$wan_ip
 uci commit modem
-
-if [ -e $ROOTER/modem-led.sh ]; then
-	$ROOTER/modem-led.sh $CURRMODEM 3
-fi
-		
-$ROOTER/log/logger "HostlessModem #$CURRMODEM Connected with IP $wan_ip"
 
 PROT=5
 
@@ -1452,8 +1571,6 @@ fi
 
 ln -s $ROOTER/connect/conmon.sh $ROOTER_LINK/con_monitor$CURRMODEM
 $ROOTER_LINK/con_monitor$CURRMODEM $CURRMODEM &
-uci set modem.modem$CURRMODEM.connected=1
-uci commit modem
 
 if [ $SP -gt 0 ]; then
 	if [ -e $ROOTER/connect/postconnect.sh ]; then
@@ -1500,7 +1617,22 @@ fi
 # PDP addresses, so only add CLAT when v6 is present and there is no real v4
 # PDP. wan${INTER}_6 must exist; addclat() relies on its host dependency.
 if [ -z "$ip4" -a -n "$ip6" ] && uci -q get network.wan${INTER}_6 >/dev/null 2>&1; then
-	addclat
+	if ! addclat; then
+		log "IPv6-only PDP: CLAT did not come up - restarting"
+		echo 'MONSTAT="DOWN (no CLAT)"' > /tmp/monstat$CURRMODEM
+		uci set modem.modem$CURRMODEM.connected=0
+		uci commit modem
+		( sleep 10; $ROOTER/luci/restart.sh $CURRMODEM 11 ) &
+		exit 0
+	fi
+	if ! $ROOTER/connect/datacheck.sh $CURRMODEM --any --tries 3 --timeout 3 --quiet; then
+		log "IPv6-only PDP: no data path after CLAT - restarting"
+		echo 'MONSTAT="DOWN (no data path)"' > /tmp/monstat$CURRMODEM
+		uci set modem.modem$CURRMODEM.connected=0
+		uci commit modem
+		( sleep 10; $ROOTER/luci/restart.sh $CURRMODEM 11 ) &
+		exit 0
+	fi
 else
 	if [ -e /etc/config/mwan3 ]; then
 		uci set mwan3.wan$INTER.enabled=1
@@ -1510,5 +1642,15 @@ else
 		/usr/sbin/mwan3 restart
 	fi
 fi
+
+# Publish the connected state only after the CLAT/data-path decision above has
+# succeeded. chkconn1 stops counting the moment connected=1 appears, so setting
+# it earlier made the watchdog log 'Normal Exit' before the data path existed.
+uci set modem.modem$CURRMODEM.connected=1
+uci commit modem
+if [ -e $ROOTER/modem-led.sh ]; then
+	$ROOTER/modem-led.sh $CURRMODEM 3
+fi
+$ROOTER/log/logger "HostlessModem #$CURRMODEM Connected with IP $wan_ip"
 
 log "Hostless connect script - Normal Exit"

@@ -11,41 +11,24 @@ log() {
 
 pingtest(){
 	UPDWN="0"
-	host_up_count=0
 	score_up=$UP
 	score_dwn=$DOWN
-	lost=0
 	while true; do
-		if [ ! -z "$track_ips" ]; then
-			for track_ip in $track_ips; do
-				ping -I $IFNAME -c $COUNT -W $TIMEOUT -s $PACKETSIZE -q $track_ip &> /dev/null
-				if [ $? -eq 0 ]; then
-					let host_up_count++
-				else
-					let lost++
-				fi
-			done
-			if [ $host_up_count -lt $RELIAB ]; then
-				let score_dwn--
-				score_up=$UP
-				if [ $score_dwn -eq 0 ]; then
-					UPDWN="1"
-					break
-				fi
-			else
-				let score_up--
-				score_dwn=$DOWN
-				if [ $score_up -eq 0 ]; then
-					UPDWN="0"
-					break
-				fi
+		if $ROOTER/connect/datacheck.sh $CURRMODEM --quiet; then
+			score_dwn=$DOWN
+			score_up=$((score_up-1))
+			if [ $score_up -le 0 ]; then
+				UPDWN="0"
+				break
 			fi
 		else
-			UPDWN="0"
-			log "Missing Tracking IP"
-			exit
+			score_up=$UP
+			score_dwn=$((score_dwn-1))
+			if [ $score_dwn -le 0 ]; then
+				UPDWN="1"
+				break
+			fi
 		fi
-		host_up_count=0
 		sleep $INTERVAL
 	done
 	if [ $UPDWN = "1" ]; then # failed ping test
@@ -77,7 +60,6 @@ if [ "$ACTIVE" = "0" ]; then
 	exit
 fi
 sleep 5
-track_ips=
 IFNAME=$(uci get modem.modem$CURRMODEM.interface)
 TIMEOUT=$(uci get modem.pinginfo$CURRMODEM.pingwait)
 INTERVAL=$(uci get modem.pinginfo$CURRMODEM.pingtime)
@@ -86,6 +68,16 @@ DOWN=$(uci get modem.pinginfo$CURRMODEM.down)
 UP=$(uci get modem.pinginfo$CURRMODEM.up)
 COUNT=$(uci get modem.pinginfo$CURRMODEM.count)
 PACKETSIZE=$(uci get modem.pinginfo$CURRMODEM.packetsize)
+# A custom profile may not carry every monitoring option. An empty down/up
+# makes the score counter start at 0 and never reach the other side, so the
+# test can never trigger a restart; default them instead of looping forever.
+TIMEOUT=${TIMEOUT:-2}
+INTERVAL=${INTERVAL:-10}
+RELIAB=${RELIAB:-1}
+DOWN=${DOWN:-3}
+UP=${UP:-3}
+COUNT=${COUNT:-1}
+PACKETSIZE=${PACKETSIZE:-56}
 INTER=$(uci -q get modem.modem$CURRMODEM.inter)
 if [ -z "$INTER" ]; then
 	INTER=$(uci -q get modem.modeminfo$CURRMODEM.inter)
@@ -93,13 +85,6 @@ fi
 if [ -z "$INTER" -o "$INTER" = "0" ]; then
 	INTER=$CURRMODEM
 fi
-
-list_track_ips() {
-	track_ips="$1 $track_ips"
-}
-
-config_load modem
-config_list_foreach "pinginfo$CURRMODEM" "trackip" list_track_ips
 
 cnt=1
 while [ true ]; do
@@ -124,7 +109,7 @@ while [ true ]; do
 				cnt=1
 			else
 				log "Bad Ping x $cnt"
-				let cnt=$cnt+1
+				cnt=$((cnt+1))
 			fi
 		else
 			echo 'MONSTAT="'"UP ($CURSOR) (using MWan3)"'"' > /tmp/monstat$CURRMODEM

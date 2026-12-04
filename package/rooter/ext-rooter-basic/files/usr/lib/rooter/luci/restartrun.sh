@@ -192,6 +192,26 @@ if [ "$PRESERVE" = "1" ]; then
 		fi
 	fi
 	if [ "$ALREADY" = "1" ]; then
+		# The shortcut only bounces wan$INTER. An IPv6-only PDP is served by
+		# a CLAT whose tunlink is not wan$INTER, so this cannot rebuild the
+		# path #21 loses; force the full rebuild instead. pdptype covers ECM;
+		# the live check also covers QMI/MBIM where it can be unset.
+		PDPT=$(uci -q get modem.modem$CURRMODEM.pdptype)
+		LIVEIF=$(uci -q get modem.modem$CURRMODEM.interface)
+		V6ONLY=0
+		[ "$PDPT" = "IPV6" ] && V6ONLY=1
+		if [ "$V6ONLY" = "0" ] && [ -n "$LIVEIF" ]; then
+			if [ -z "$(ip -o -4 addr show dev "$LIVEIF" 2>/dev/null | grep ' inet ' | grep -v ' inet 169\.254\.')" ] \
+				&& [ -n "$(ip -o -6 addr show dev "$LIVEIF" 2>/dev/null | grep 'scope global')" ]; then
+				V6ONLY=1
+			fi
+		fi
+		if [ "$V6ONLY" = "1" ]; then
+			log "Preserve: IPv6-only PDP needs a full rebuild — ignoring the shortcut"
+			ALREADY=0
+		fi
+	fi
+	if [ "$ALREADY" = "1" ]; then
 		log "Preserve: modem still connected ($ifname) — skipping hard reset"
 		rm -f /tmp/usbwait
 		ifdown wan$INTER
