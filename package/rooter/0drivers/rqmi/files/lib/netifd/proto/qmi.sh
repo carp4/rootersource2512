@@ -297,7 +297,12 @@ proto_qmi_setup() {
 				log "Connection Parameters : $NAPN $auth $username $password $pdptype"
 			fi
 			conn=0
-			
+			# The CLAT gate below reads both family flags, but each is only
+			# assigned inside its own family block. An ipv6-only profile
+			# skips the ipv4 block, leaving v4s unset and the gate false.
+			v4s=0
+			v6s=0
+
 			[ "$pdptype" = "ip" -o "$pdptype" = "ipv4v6" ] && {
 				cid_4=$(uqmi -s -d "$device" --get-client-id wds)
 				if ! [ "$cid_4" -eq "$cid_4" ] 2> /dev/null; then
