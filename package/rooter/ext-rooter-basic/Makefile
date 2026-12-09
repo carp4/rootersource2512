@@ -77,7 +77,12 @@ PKG_VERSION:=4.500
 # r20: Custom profile Protocol Type offered the value "IPv6" while the
 #     Default tab, ext-selectisp and every consumer match "IPV6", so
 #     selecting IPv6 in a Custom profile silently fell through to IPV4V6.
-PKG_RELEASE:=25
+# r26: powerupsettingz.sh no longer rewrites /etc/opkg/distfeeds.conf. 25.12
+#     uses apk, so that file does not exist: the redirect failed, the script
+#     exited non-zero, and uci-defaults re-ran it (with its network and
+#     firewall restarts) on every boot. The rewrite also pinned the feeds to
+#     releases/23.05.5, which would be the wrong release on 25.12 anyway.
+PKG_RELEASE:=26
 
 PKG_MAINTAINER:=Created by DM/makefile by Cobia@whirlpool
 include $(INCLUDE_DIR)/package.mk
